@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <!-- Barra de estado OPACA: en iPhone la página empieza DEBAJO de la hora y la batería,
      así nada queda bajo el difuminado de iOS (requiere volver a agregar el ícono) -->
@@ -220,6 +220,7 @@ body.admin{padding-bottom:0}
 .lockedEd{flex:1;min-width:0;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* iPhone: con letra menor a 16 px, Safari hace zoom al tocar un campo */
 input,select,textarea{font-size:max(16px,1em)}
+html,body{touch-action:manipulation}
 /* iPhone: iOS difumina y bloquea una franja bajo la barra de estado (más alta
    que la zona segura). Todo lo tocable va debajo y una franja opaca tapa esa zona.
    Se calcula con la zona segura: en una pantalla sin barra (computadora) es 0. */
@@ -1466,6 +1467,9 @@ $('#periodo').addEventListener('change', e => {
   st.periodo = e.target.value; guardar('periodo', st.periodo); limite = PAGINA; st.datos = [];
   mostrarMovGuardado(); refrescar();
 });
+/* sin zoom con dos dedos ni doble toque (iPhone ignora user-scalable) */
+document.addEventListener('gesturestart', e => e.preventDefault());
+document.addEventListener('gesturechange', e => e.preventDefault());
 /* Recargar: sirve en TODAS las vistas, gira mientras carga y no se encima si lo tocan dos veces */
 $('#refresh').innerHTML = icono('recargar', 20);
 /* versión de la página: si hay una más nueva publicada, el botón recarga la página entera */
@@ -3198,7 +3202,7 @@ const Cobros = (() => {
   function compartir(doc, nombre){
     nombre = nombre.replace(/[\\/:*?"<>|]/g, '');
     const blob = doc.output('blob'), archivo = new File([blob], nombre, {type:'application/pdf'});
-    if(navigator.canShare && navigator.canShare({files:[archivo]})) return navigator.share({files:[archivo], title:nombre}).catch(() => {});
+    if(navigator.canShare && navigator.canShare({files:[archivo]})) return navigator.share({files:[archivo]}).catch(() => {});
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre; document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
     return null;
@@ -6026,8 +6030,10 @@ const Propuestas = (() => {
     const g0 = +op0.guardias || 1, h0 = +op0.horas || 12;
 
     /* 1. carta de presentación */
-    agency(doc); doc.setFontSize(38); doc.setTextColor(...TINTA); doc.text('OSIRIS SECURITY', o.W / 2, o.y + 10, {align:'center', charSpace:1.2});
-    o.y += 17; doc.setFont('helvetica', 'normal'); doc.setFontSize(11.5); doc.setTextColor(...ROJO);
+    doc.setProperties({title: 'Propuesta de seguridad - ' + ed, author: 'Osiris Security'});
+    /* el nombre con la letra original del logo (Agency): se usa el logo mismo */
+    try{ doc.addImage(LOGO_OSCURO, 'PNG', o.W / 2 - 42, o.y - 8, 84, 84 * 226 / 480); }catch(_){}
+    o.y += 44; doc.setFont('helvetica', 'normal'); doc.setFontSize(11.5); doc.setTextColor(...ROJO);
     doc.text('PROPUESTA DE SERVICIOS DE SEGURIDAD Y MONITOREO', o.W / 2, o.y, {align:'center', charSpace:0.6});
     o.y += 4; doc.setDrawColor(...ROJO); doc.setLineWidth(0.5); doc.line(o.W / 2 - 22, o.y, o.W / 2 + 22, o.y); o.y += 12;
     doc.setFont('helvetica', 'bold'); doc.setFontSize(10.5); doc.setTextColor(...TINTA);
@@ -6213,6 +6219,7 @@ const Propuestas = (() => {
     const o = escritor(doc, 20, 36, H - 21);
     const hoy = new Date(), fechaTxt = `Santa Cruz de la Sierra, ${MES_L[hoy.getMonth()]} de ${hoy.getFullYear()}`;
     /* portada */
+    doc.setProperties({title: 'Sistema OSIRIS - Registro digital', author: 'Osiris Security'});
     agency(doc); doc.setFontSize(34); doc.setTextColor(...TINTA); doc.text('SISTEMA OSIRIS', W / 2, 50, {align:'center', charSpace:1});
     doc.setFont('helvetica', 'normal'); doc.setFontSize(12); doc.setTextColor(...ROJO); doc.text('REGISTRO DIGITAL DE SEGURIDAD', W / 2, 58, {align:'center', charSpace:0.6});
     doc.setDrawColor(...ROJO); doc.setLineWidth(0.5); doc.line(W / 2 - 22, 61.5, W / 2 + 22, 61.5);
@@ -6340,7 +6347,7 @@ const Propuestas = (() => {
         try{ await cargarPDF(); }catch(_){ return pmsg('Sin conexión: no se pudo cargar el generador de PDF.'); }
         const doc = pdfPropuesta(d2); pmsg('');
         if($('#pMsg')) $('#pMsg').innerHTML = '';
-        if(t.closest('#pVer')) alGuardar.ver(doc); else alGuardar.compartir(doc, `Propuesta Osiris Security - ${d2.edificio}.pdf`);
+        if(t.closest('#pVer')) alGuardar.ver(doc); else alGuardar.compartir(doc, `${d2.asunto}.pdf`);
         return;
       }
       if(t.closest('#pGuardar')){
@@ -6444,6 +6451,7 @@ const Comunicados = (() => {
   function pdf(d){
     if(d.tipo === 'Propuesta') return Propuestas.pdfPropuesta(d);
     const doc = Propuestas.prepDoc(new window.jspdf.jsPDF({unit:'mm', format:'letter'}));
+    doc.setProperties({title: d.asunto || ((d.tipo === 'Otro' ? (d.tipoOtro || 'Documento') : d.tipo) + ' ' + d.numero), author: 'Osiris Security'});
     const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 22, R = W - M, ANCHO = R - M;
     const e = S.emp, TINTA = [24, 28, 36], GRIS = [104, 112, 124], ROJO = [178, 24, 30];
     const TOP = 46, BOT = H - 24;
@@ -6534,11 +6542,9 @@ const Comunicados = (() => {
       doc.setFillColor(...COLOR_MARCA); doc.rect(0, 0, W, 28, 'F');
       doc.setFillColor(...ROJO); doc.rect(0, 28, W, 1.2, 'F');
       try{ doc.addImage(LOGO_OSIRIS, 'PNG', M - 4, 4.5, 40, 18.8); }catch(_){}
-      doc.setTextColor(255); Propuestas.agency(doc); doc.setFontSize(17);
-      doc.text(pdfTxt(e.nombre || 'OSIRIS SECURITY').toUpperCase(), R, 13, {align:'right', charSpace:0.6});
-      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);
-      doc.text(pdfTxt('Seguridad y vigilancia' + (EMPRESA.nit ? '   |   NIT ' + EMPRESA.nit : '')), R, 18, {align:'right'});
-      if(e.web) doc.text(pdfTxt(e.web), R, 22.6, {align:'right'});
+      doc.setTextColor(255); doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+      doc.text(pdfTxt('Seguridad y vigilancia' + (EMPRESA.nit ? '   |   NIT ' + EMPRESA.nit : '')), R, 13, {align:'right'});
+      if(e.web) doc.text(pdfTxt(e.web), R, 18, {align:'right'});
       doc.setDrawColor(...COLOR_MARCA); doc.setLineWidth(0.4); doc.line(M, H - 16, R, H - 16);
       doc.setFontSize(7.8); doc.setTextColor(...GRIS);
       doc.text(pie, W / 2, H - 11.5, {align:'center', maxWidth: ANCHO});
@@ -6554,11 +6560,12 @@ const Comunicados = (() => {
     if((d.edificios || []).length) p.push((d.personas || []).length ? 'Edificio ' + d.edificios.join(', ') : 'Personal de seguridad - ' + d.edificios.join(', '));
     return p.join(' - ');
   }
-  const nombreArchivo = d => d.tipo === 'Propuesta' ? `Propuesta Osiris Security - ${d.edificio || ''} ${d.numero.replace('/', '-')}.pdf` : `${(d.tipo === 'Otro' ? (d.tipoOtro || 'Documento') : d.tipo)} ${d.numero.replace('/', '-')} ${d.asunto || ''}`.trim().slice(0, 80) + '.pdf';
+  /* el archivo se llama como el asunto */
+  const nombreArchivo = d => String(d.asunto || `${d.tipo === 'Otro' ? (d.tipoOtro || 'Documento') : d.tipo} ${String(d.numero || '').replace('/', '-')}`).trim().slice(0, 90) + '.pdf';
   function compartir(doc, nombre){
     nombre = nombre.replace(/[\\/:*?"<>|]/g, '');
     const blob = doc.output('blob'), archivo = new File([blob], nombre, {type:'application/pdf'});
-    if(navigator.canShare && navigator.canShare({files:[archivo]})) return navigator.share({files:[archivo], title:nombre}).catch(() => {});
+    if(navigator.canShare && navigator.canShare({files:[archivo]})) return navigator.share({files:[archivo]}).catch(() => {});
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre; document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
   }
