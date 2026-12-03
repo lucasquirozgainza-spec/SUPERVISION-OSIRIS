@@ -1470,6 +1470,7 @@ $('#periodo').addEventListener('change', e => {
 /* sin zoom con dos dedos ni doble toque (iPhone ignora user-scalable) */
 document.addEventListener('gesturestart', e => e.preventDefault());
 document.addEventListener('gesturechange', e => e.preventDefault());
+document.addEventListener('touchmove', e => { if(e.touches.length > 1) e.preventDefault(); }, {passive:false});
 /* Recargar: sirve en TODAS las vistas, gira mientras carga y no se encima si lo tocan dos veces */
 $('#refresh').innerHTML = icono('recargar', 20);
 /* versión de la página: si hay una más nueva publicada, el botón recarga la página entera */
@@ -6553,11 +6554,14 @@ const Comunicados = (() => {
     }
     return doc;
   }
+  /* "Personal de seguridad" solo si no hay personas ni otros destinatarios */
   function destinoTxt(d){
+    const eds = String(d.edTexto || '').trim() || (d.edificios || []).join(', ');
     const p = [];
     if((d.personas || []).length) p.push(d.personas.join(', '));
     if(d.otro) p.push(d.otro);
-    if((d.edificios || []).length) p.push((d.personas || []).length ? 'Edificio ' + d.edificios.join(', ') : 'Personal de seguridad - ' + d.edificios.join(', '));
+    if(!p.length) return eds ? 'Personal de seguridad - ' + eds : '';
+    if(eds) p.push(eds);
     return p.join(' - ');
   }
   /* el archivo se llama como el asunto */
@@ -6656,8 +6660,8 @@ const Comunicados = (() => {
     try{ await Propuestas.cargarPDF(); }catch(_){ return alert('Sin conexión: no se pudo cargar el generador de PDF.'); }
     if(a.dataset.da === 'ver') ver(pdf(d)); else compartir(pdf(d), nombreArchivo(d));
   }
-  function llamadoDesde(x){
-    const mes = mesActual(), partes = [];
+  function llamadoDesde(x, mes = mesActual()){
+    const partes = [];
     if(x.tarde) partes.push(`${x.tarde} ronda${x.tarde > 1 ? 's' : ''} realizada${x.tarde > 1 ? 's' : ''} fuera de horario`);
     if(x.saltada) partes.push(`${x.saltada} ronda${x.saltada > 1 ? 's' : ''} no realizada${x.saltada > 1 ? 's' : ''}`);
     if(x.uniforme) partes.push(`${x.uniforme} ingreso${x.uniforme > 1 ? 's' : ''} al turno sin el uniforme reglamentario`);
@@ -6665,7 +6669,7 @@ const Comunicados = (() => {
     if(x.tarjeta) partes.push(`${x.tarjeta} tarjeta${x.tarjeta > 1 ? 's' : ''} de visita sin devolver`);
     if(x.otra) partes.push(`${x.otra} advertencia${x.otra > 1 ? 's' : ''} adicional${x.otra > 1 ? 'es' : ''}`);
     const detalle = x.items.map(it => `- ${fDia(it.t)} ${fHora(it.t)}: ${ETQ[it.k]}. ${it.txt}`).join('\n\n');
-    return {tipo:'Llamado de atención', edificios: st.edif ? [st.edif] : [], personas:[x.guardia], firmaRecibe:true,
+    return {tipo:'Llamado de atención', edificios: st.edif ? [st.edif] : [], personas:[x.guardia], firmaRecibe:true, auto:{guardia:x.guardia, ed:st.edif},
       asunto:`Llamado de atención por incumplimientos de ${mesTxt(mes).toLowerCase()}`,
       contenido:`Por medio del presente, se le hace un llamado de atención debido a que, durante el mes de ${mesTxt(mes).toLowerCase()}, el sistema de supervisión registró a su nombre: ${partes.join('; ')}.\n\n`
         + `A continuación, el detalle de lo registrado:\n\n${detalle}\n\n`
@@ -6679,6 +6683,7 @@ const Comunicados = (() => {
     const b = box(); if(!b) return;
     const F = S.form = {id:d.id || null, numero:d.numero || '', tipo:d.tipo || 'Comunicado', tipoOtro:d.tipoOtro || '', fecha:d.fecha || hoyYmd(),
       edificios:[...(d.edificios || (st.edif ? [st.edif] : []))], personas:[...(d.personas || [])], otro:d.otro || '', asunto:d.asunto || '',
+      edTexto:d.edTexto || '', auto:d.auto || null,
       contenido:d.contenido || '', firmante:d.firmante ?? (leer('com_firmante') || S.emp.firmante || ''), cargo:d.cargo ?? (leer('com_cargo') || S.emp.cargo || 'Gerencia General'),
       firmaRecibe: d.firmaRecibe ?? (d.tipo === 'Llamado de atención'), unaPagina: d.unaPagina !== false, creado:d.creado || null};
     S.edifs = [...document.querySelectorAll('#edif option')].map(o => o.value).filter(Boolean);
@@ -6692,7 +6697,8 @@ const Comunicados = (() => {
           <label class="field"><span>Número</span><input id="fNum" value="${esc(F.numero)}" placeholder="Automático"></label></div>
         <div class="field"><span>Edificio(s)</span><div class="chips" id="fEds" style="margin-top:0">${S.edifs.map(e => `<button class="tab${F.edificios.includes(e) ? ' on' : ''}" data-fe="${esc(e)}">${esc(e)}</button>`).join('')}</div></div>
         <div class="field"><span>Personas (opcional: si es para guardias en particular)</span><div class="chips" id="fPers" style="margin-top:0"><span style="color:var(--mute);font-size:13px">Cargando guardias…</span></div></div>
-        <label class="field"><span>Otros destinatarios (opcional)</span><input id="fOtro" value="${esc(F.otro)}" placeholder="Ej. Señores propietarios y residentes"></label>
+        <label class="field"><span>Otros destinatarios (opcional)</span><input id="fOtro" value="${esc(F.otro)}" placeholder="Ej. Señor administrador"></label>
+        <label class="field"><span>Nombre del condominio o edificio (opcional: si no, se usa el elegido arriba)</span><input id="fEdTx" value="${esc(F.edTexto)}" placeholder="Ej. Condominio Zafiro I"></label>
         <label class="field"><span>Asunto</span><input id="fAsunto" value="${esc(F.asunto)}" placeholder="Ej. Uso obligatorio del uniforme"></label>
         <label class="field"><span>Contenido (pega aquí el texto)</span><textarea id="fCont" rows="12" style="width:100%;font:inherit;line-height:1.45">${esc(F.contenido)}</textarea></label>
         <div class="acts" style="margin-top:4px"><button class="btn" id="fAcomodar">Acomodar texto</button><button class="btn" id="fOrto">Acomodar y corregir ortografía</button></div>
@@ -6724,14 +6730,14 @@ const Comunicados = (() => {
     const F = S.form; if(!F || !$('#fCont')) return;
     const v = id => ($(id) ? $(id).value : '');
     F.tipoOtro = v('#fTipoOtro').trim(); F.fecha = v('#fFecha') || hoyYmd(); F.numero = v('#fNum').trim();
-    F.otro = v('#fOtro').trim(); F.asunto = v('#fAsunto').trim(); F.contenido = v('#fCont');
+    F.otro = v('#fOtro').trim(); F.edTexto = v('#fEdTx').trim(); F.asunto = v('#fAsunto').trim(); F.contenido = v('#fCont');
     F.firmante = v('#fFirm').trim(); F.cargo = v('#fCargo').trim(); F.firmaRecibe = !!($('#fRecibe') && $('#fRecibe').checked); F.unaPagina = !$('#fUna') || $('#fUna').checked;
   }
   function listo(){
     const F = S.form; leerForm();
     if(!F.asunto) return msg('Escribe el asunto.'), null;
     if(!F.contenido.trim()) return msg('Pega o escribe el contenido.'), null;
-    if(!F.edificios.length && !F.personas.length && !F.otro) return msg('Elige a quién va dirigido (edificio, personas u otros).'), null;
+    if(!F.edificios.length && !F.personas.length && !F.otro && !F.edTexto) return msg('Elige a quién va dirigido (edificio, personas u otros).'), null;
     const d = {...F, contenido: F.contenido.trim()};
     if(!d.numero) d.numero = numeroNuevo(d.tipo, d.fecha);
     return d;
@@ -6789,7 +6795,27 @@ const Comunicados = (() => {
         S.docs = [d, ...S.docs.filter(x => x.id !== d.id)]; pmsg(`Guardada como ${d.numero}.`, true); return d; }
       catch(err){ pmsg('No se pudo guardar: ' + err.message); return null; }
     }};
-  return {pintar, vigente: () => S.token === NUBE.id, cerrarForm: () => { S.form = null; }};
+  /* cambio de mes: la lista se actualiza; un llamado de atención armado
+     desde la planilla se vuelve a armar con las advertencias del mes nuevo */
+  async function alCambiarMes(){
+    const F = S.form;
+    if(F && F.auto && $('#fCont')){
+      leerForm(); const mes = mesActual();
+      msg('Actualizando al mes elegido…', true);
+      try{
+        const lista = await cargarAdvertencias(F.auto.ed || st.edif, mes);
+        if(S.form !== F || !$('#fCont')) return;
+        const x = lista.find(g => g.guardia === F.auto.guardia);
+        if(!x) return msg(`${F.auto.guardia} no tiene advertencias en ${mesTxt(mes).toLowerCase()}.`);
+        const n = llamadoDesde(x, mes);
+        F.asunto = n.asunto; F.contenido = n.contenido; $('#fAsunto').value = F.asunto; $('#fCont').value = F.contenido;
+        msg('Llamado actualizado a ' + mesTxt(mes).toLowerCase() + '.', true);
+      }catch(err){ msg('No se pudo actualizar: ' + err.message); }
+      return;
+    }
+    if(!$('#fCont') && !$('#pEd')) pintar();
+  }
+  return {pintar, alCambiarMes, vigente: () => S.token === NUBE.id, cerrarForm: () => { S.form = null; }};
 })();
 
 function irA(v, desdeAtras){
@@ -6897,7 +6923,7 @@ $('#mesSel').addEventListener('change', () => {
   if(v === 'bus'){ BUS.res = []; VIS.bus = claveVista('bus'); pintarBuscar(); }
   if(v === 'gua' || v === 'bus' || v === 'inf'){ VIS.gua = claveVista('gua'); cargarGuardias(); }
   if(v === 'inf'){ VIS.inf = claveVista('inf'); pintarInforme(); }
-  if(v === 'doc' && !$('#fCont') && !$('#pEd')) Comunicados.pintar();
+  if(v === 'doc') Comunicados.alCambiarMes();
 });
 
 /* ---------------- Control de presencia nocturna ----------------
