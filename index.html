@@ -764,6 +764,7 @@ html{overscroll-behavior-y:none}
   <button data-v="sol"><span class="nico" data-ico="peticiones"></span>Peticiones</button>
   <button data-v="cob"><span class="nico" data-ico="cobros"></span>Cobros</button>
   <button data-v="inf"><span class="nico" data-ico="informe"></span>Informe</button>
+  <button data-v="doc"><span class="nico" data-ico="archivo"></span>Documentos</button>
 </nav>
 
 <div class="sheet" id="sheet"><div class="panel" id="panel"></div></div>
@@ -6686,7 +6687,7 @@ function irA(v, desdeAtras){
   vistaActual = v;
   for(const x of ['mov','gua','sol','bus','inf','edi','cfg','cob','noc','doc']) $('#v-' + x).hidden = x !== v;
   [...$('#bnav').children].forEach(b => b.classList.toggle('on', b.dataset.v === v));
-  $('#cfgBtn').classList.toggle('on', v === 'cfg' || v === 'edi' || v === 'noc' || v === 'doc');
+  $('#cfgBtn').classList.toggle('on', v === 'cfg' || v === 'edi' || v === 'noc');
   $('#hTit').textContent = TITULOS[v] || ''; subtituloVista();
   /* Cobros, Peticiones y Ajustes son de todos los edificios: sin selector arriba */
   $('header .row').hidden = v === 'cob' || v === 'cfg' || v === 'sol';
