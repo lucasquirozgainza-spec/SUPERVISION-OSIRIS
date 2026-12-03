@@ -1468,9 +1468,25 @@ $('#periodo').addEventListener('change', e => {
 });
 /* Recargar: sirve en TODAS las vistas, gira mientras carga y no se encima si lo tocan dos veces */
 $('#refresh').innerHTML = icono('recargar', 20);
-$('#refresh').addEventListener('click', () => {
+/* versión de la página: si hay una más nueva publicada, el botón recarga la página entera */
+const VERSION_PAG = {firma: null};
+async function firmaPagina(){
+  const r = await fetch(location.pathname + '?nc=' + Date.now(), {cache:'no-store'});
+  const t = await r.text(); let h = 0;
+  for(let i = 0; i < t.length; i += 7) h = (h * 31 + t.charCodeAt(i)) | 0;
+  return t.length + ':' + h;
+}
+setTimeout(() => firmaPagina().then(f => { VERSION_PAG.firma = f; }).catch(() => {}), 3000);
+$('#refresh').addEventListener('click', async () => {
   const b = $('#refresh'); if(b.classList.contains('gira')) return;
   b.classList.add('gira');
+  try{
+    const f = await firmaPagina();
+    if(VERSION_PAG.firma && f !== VERSION_PAG.firma){
+      const u = new URL(location.href); u.searchParams.set('act', Date.now()); location.replace(u.toString()); return;
+    }
+    VERSION_PAG.firma = VERSION_PAG.firma || f;
+  }catch(_){}
   const desde = Date.now();
   Promise.resolve().then(() => typeof refrescarVista === 'function' ? refrescarVista() : refrescar(true)).catch(() => {})
     .finally(() => setTimeout(() => b.classList.remove('gira'), Math.max(0, 500 - (Date.now() - desde))));
