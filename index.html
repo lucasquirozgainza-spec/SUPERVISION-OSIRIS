@@ -6360,7 +6360,97 @@ const Propuestas = (() => {
     };
     dibujar();
   }
-  return {pdfPropuesta, pdfApp, formulario, cargarPDF, prepDoc, agency};
+  /* ---------- REGLAMENTO INTERNO de conducta, disciplina y uso de equipamiento ---------- */
+  const REGLAMENTO = [
+    ['Capítulo I. Disposiciones generales', [
+      ['Objeto', 'Este reglamento fija las reglas de conducta, disciplina y uso del equipamiento que debe cumplir todo guardia de Osiris Security (OSIRISNEITH, NIT 8161022018) en cualquier puesto de servicio.'],
+      ['Alcance', 'Rige para todo el personal de seguridad, supervisores y franqueros, desde su primer día de trabajo, en todos los edificios, condominios e instituciones donde la empresa preste servicio.'],
+      ['Base legal', 'Se aplica en el marco de:', {v:['La Constitución Política del Estado (derechos al trabajo, a la defensa y al debido proceso).', 'La Ley General del Trabajo y su Decreto Reglamentario, en especial el artículo 16 de la Ley y el artículo 9 del Decreto (causales de despido justificado).', 'El Decreto Supremo N° 1436 y el Reglamento Operativo para las Empresas Privadas de Vigilancia (Resolución Ministerial N° 168/2013 del Ministerio de Gobierno).', 'La Ley N° 400 de Control de Armas de Fuego, Municiones, Explosivos y otros Materiales Relacionados.', 'El contrato de trabajo de cada guardia y las instrucciones escritas de la empresa.']}],
+      ['Principios', 'Todo guardia actúa con honestidad, respeto, puntualidad, discreción y prevención: su tarea es cuidar y avisar, no castigar ni enfrentar.'],
+      ['Conocimiento obligatorio', 'Cada guardia recibe una copia de este reglamento y firma el acta del final. Nadie puede alegar que no lo conocía.']]],
+    ['Capítulo II. Deberes del guardia', [
+      ['Puntualidad y relevo', 'El guardia llega al puesto al menos 10 minutos antes de su turno. Registra su ingreso y su salida en la app OSIRIS con selfie y ubicación. Nunca deja el puesto hasta que llegue su relevo y le entregue las novedades y las tarjetas de visita.'],
+      ['Permanencia en el puesto', 'El guardia no abandona el puesto durante el turno. Si debe ausentarse por una emergencia, avisa antes al supervisor y espera su autorización.'],
+      ['Rondas', 'Hace las rondas en el horario fijado para su puesto. Toma las fotos que pide la app y envía el reporte al grupo de WhatsApp del condominio. Si no puede hacer una ronda, avisa y explica el motivo.'],
+      ['Registro de todo', 'Registra en la app cada visita, encomienda, vehículo y novedad en el momento en que ocurre, con datos reales. Está prohibido inventar, copiar o cambiar registros.'],
+      ['Control de presencia', 'De noche responde a tiempo las selfies que pide la app. Una selfie sin responder se considera ausencia del puesto en ese momento, salvo motivo justificado.'],
+      ['Presentación personal', 'Trabaja siempre con el uniforme completo, limpio y en buen estado, aseado y con la credencial visible.'],
+      ['Trato', 'Trata con respeto y cortesía a residentes, propietarios, visitantes, compañeros y supervisores. Sin gritos, insultos, burlas ni discriminación de ningún tipo.'],
+      ['Reserva', 'No comparte con terceros datos de residentes, horarios, claves, cámaras ni fotos del servicio. Lo que ve en el trabajo se queda en el trabajo.'],
+      ['Prohibiciones', 'Durante el servicio está prohibido:', {v:['Dormir en el puesto.', 'Consumir o llegar bajo efecto de alcohol o drogas.', 'Recibir visitas personales o meter personas ajenas al puesto.', 'Usar el celular corporativo para fines personales, redes sociales o juegos.', 'Aceptar dinero, regalos o favores a cambio de dejar pasar personas o cosas.', 'Hacer cambios de turno sin autorización del supervisor.']}]]],
+    ['Capítulo III. Uso correcto del equipamiento', [
+      ['Regla de oro', 'El equipo se usa solo para proteger y defenderse, nunca para amenazar, castigar o intimidar. El orden es siempre: prevenir, hablar, pedir apoyo y, solo como último recurso, usar la fuerza mínima necesaria.'],
+      ['Pasos ante un problema', 'Ante una persona agresiva o sospechosa, el guardia:', {n:['Mantiene la calma y la distancia.', 'Habla con voz firme y respetuosa, sin insultar.', 'Avisa por radio o teléfono al supervisor y, si hace falta, a la Policía (110).', 'Solo si hay un ataque real contra su vida o la de otra persona, se defiende con lo mínimo necesario y deja de hacerlo apenas cesa el peligro.', 'Registra lo ocurrido en la app como novedad, con fotos y testigos.']}],
+      ['Tolete PR-24', 'Se lleva colgado en el correaje. Solo se usa para bloquear o detener un ataque físico. Está prohibido golpear la cabeza, el cuello o la columna, y golpear a alguien que ya está controlado o en el suelo.'],
+      ['Dispositivo Taser', 'Solo lo usa el guardia capacitado y autorizado por la empresa, y solo ante un ataque físico que pone en riesgo una vida. Nunca contra niños, ancianos, embarazadas o personas ya controladas. Después de usarlo, pide ayuda médica para la persona y avisa de inmediato al supervisor. El guardia no lo presta ni lo saca del puesto.'],
+      ['Armas de fuego', 'Está prohibido llevar armas de fuego propias o ajenas al servicio. Solo se portan las armas que la empresa entregue con las autorizaciones que exige la Ley N° 400.'],
+      ['Celular corporativo', 'Es para la app OSIRIS, las rondas, los reportes y las llamadas de trabajo. Debe estar cargado y encendido todo el turno. No se instalan otras aplicaciones, no se borran registros ni fotos y no se presta.'],
+      ['Radio Handy y linterna', 'La radio se usa con lenguaje corto y respetuoso, solo para el servicio. La linterna se revisa al inicio del turno. Cualquier falla se informa al supervisor el mismo día.'],
+      ['Uniforme', 'Es propiedad de la empresa. Se usa completo y solo en servicio o en el trayecto al puesto. Está prohibido usarlo en actividades personales, prestarlo o modificarlo.'],
+      ['Cuidado y devolución', 'Al recibir el equipo el guardia firma un acta. Responde por la pérdida o el daño causado por descuido comprobado y devuelve todo al terminar su relación laboral.']]],
+    ['Capítulo IV. Faltas', [
+      ['Clases de faltas', 'Las faltas son leves, graves o muy graves, según el daño que causan o pueden causar al servicio, a las personas o a la empresa.', {t:[['Leve', 'Llegar tarde hasta 15 minutos; uniforme incompleto o sucio; una ronda hecha fuera de horario; no responder a tiempo una selfie de presencia; usar el celular corporativo para algo personal; trato descortés sin insultos.'],
+        ['Grave', 'Repetir una falta leve 3 veces en el mismo mes; no hacer una ronda; llegar tarde más de 15 minutos; no registrar visitas, encomiendas o novedades; dejar el puesto sin autorización por poco tiempo; dormir en el puesto; recibir visitas personales; cambiar turnos sin permiso; no devolver las tarjetas de visita.'],
+        ['Muy grave', 'Repetir una falta grave en el mismo trimestre; abandonar el puesto o faltar sin aviso; trabajar bajo efecto de alcohol o drogas; inventar o borrar registros; robo, hurto o daño intencional; recibir dinero o favores para dejar pasar personas o cosas; revelar datos o claves de residentes; uso injustificado o excesivo de la fuerza, del PR-24 o del Taser; agredir o insultar a residentes, visitantes o compañeros.']]}],
+      ['Despido justificado', 'Las faltas muy graves que coincidan con las causales del artículo 16 de la Ley General del Trabajo y del artículo 9 de su Decreto Reglamentario permiten terminar el contrato sin desahucio ni indemnización, siempre con el procedimiento del capítulo V.']]],
+    ['Capítulo V. Sanciones y procedimiento', [
+      ['Sanciones', 'La sanción va de acuerdo con la falta y se aplica de forma progresiva:', {t:[['Leve', 'Llamada de atención verbal; si se repite, llamada de atención escrita.'], ['Grave', 'Llamada de atención escrita con copia a la carpeta personal.'], ['Muy grave', 'Suspensión o despido justificado, según la gravedad y la ley.']]}],
+      ['Descuentos', 'Solo se descuentan del sueldo las horas o días no trabajados y los daños al equipo por descuido comprobado, siempre por escrito y dentro de lo que permite la ley laboral. No existen multas ni descuentos fuera de esos casos.'],
+      ['Derecho a descargo', 'Antes de cualquier sanción escrita, el guardia es notificado por escrito con los hechos y las pruebas (registros de la app, fotos, testigos). Tiene 3 días hábiles para presentar su descargo por escrito o de forma verbal ante el supervisor, que deja constancia.'],
+      ['Decisión', 'La gerencia revisa el descargo y las pruebas, y comunica su decisión por escrito. El guardia firma la recepción; si se niega, firman dos testigos.'],
+      ['Pruebas digitales', 'Los registros del sistema OSIRIS (hora, ubicación, fotos, selfies y advertencias automáticas) sirven como prueba de los hechos. El guardia puede pedir verlos para preparar su descargo.'],
+      ['Prescripción del registro', 'Una llamada de atención deja de contar para la repetición de faltas después de 6 meses sin nuevas faltas.'],
+      ['Reconocimiento', 'Los guardias sin faltas durante el mes y con todas sus rondas cumplidas pueden recibir una felicitación escrita en su carpeta personal.']]],
+    ['Capítulo VI. Disposiciones finales', [
+      ['Vigencia', 'Este reglamento rige desde su aprobación por la gerencia y su presentación ante el Ministerio de Trabajo, Empleo y Previsión Social (Código MTEPS 8161022018-1), conforme a la normativa vigente para reglamentos internos.'],
+      ['Lo no previsto', 'Lo que no esté en este reglamento se resuelve según la Ley General del Trabajo, su Decreto Reglamentario y las normas de seguridad privada.'],
+      ['Cambios', 'Cualquier cambio se comunica por escrito a todo el personal y se firma de nuevo.']]]];
+  function pdfReglamento(guardia){
+    const doc = nuevoDoc();
+    const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
+    const o = escritor(doc, 22, 36, H - 21);
+    const hoy = new Date(), fechaTxt = `Santa Cruz de la Sierra, ${MES_L[hoy.getMonth()]} de ${hoy.getFullYear()}`;
+    doc.setProperties({title: 'Reglamento interno - Osiris Security', author: 'Osiris Security'});
+    try{ doc.addImage(LOGO_OSCURO, 'PNG', W / 2 - 34, o.y - 6, 68, 68 * 226 / 480); }catch(_){}
+    o.y += 34;
+    agency(doc); doc.setFontSize(22); doc.setTextColor(...TINTA); doc.text('REGLAMENTO INTERNO', W / 2, o.y, {align:'center', charSpace:1});
+    o.y += 6; doc.setFont('helvetica', 'normal'); doc.setFontSize(11); doc.setTextColor(...ROJO);
+    doc.text('DE CONDUCTA, DISCIPLINA Y USO DE EQUIPAMIENTO', W / 2, o.y, {align:'center', charSpace:0.5});
+    o.y += 4; doc.setDrawColor(...ROJO); doc.setLineWidth(0.5); doc.line(W / 2 - 22, o.y, W / 2 + 22, o.y); o.y += 8;
+    let n = 0;
+    for(const [cap, arts] of REGLAMENTO){
+      o.titulo(cap, 15, 34);
+      for(const [tit, txt, extra] of arts){
+        n++;
+        o.salto(16);
+        agency(doc); doc.setFontSize(12); doc.setTextColor(...TINTA); doc.text(`ARTÍCULO ${n}. ${T(tit).toUpperCase()}`, o.M, o.y, {charSpace:0.2});
+        o.y += 5;
+        o.par(txt, {size:10, lh:4.7, gap: extra ? 1.5 : 3.5});
+        if(extra && extra.v) o.vinetas(extra.v, {size:10, lh:4.6, x:o.M + 2, ancho:o.ANCHO - 2});
+        if(extra && extra.n){ doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(...TINTA);
+          extra.n.forEach((l, i) => { const ls = doc.splitTextToSize(T(l), o.ANCHO - 9); o.salto(ls.length * 4.6 + 1);
+            doc.setFont('helvetica', 'bold'); doc.text(`${i + 1}.`, o.M + 2, o.y); doc.setFont('helvetica', 'normal'); doc.text(ls, o.M + 8, o.y); o.y += ls.length * 4.6 + 1.2; }); o.y += 2; }
+        if(extra && extra.t) tabla(doc, o, ['Clase', 'Detalle'], extra.t, [30, o.ANCHO - 30]);
+      }
+    }
+    /* acta de conocimiento */
+    doc.addPage(); o.y = o.TOP;
+    o.titulo('Acta de conocimiento y compromiso', 16, 20);
+    o.par(`Yo, ${guardia ? guardia : '____________________________________'}, con C.I. N° __________________, guardia de Osiris Security asignado al puesto ______________________________, declaro que recibí una copia del Reglamento Interno de Conducta, Disciplina y Uso de Equipamiento, que me fue explicado y que me comprometo a cumplirlo.`, {size:11, lh:6.5, gap:6});
+    o.par('También declaro haber recibido el siguiente equipamiento en buen estado:', {size:11});
+    tabla(doc, o, ['Equipo', 'Cantidad', 'Estado'], [['Uniforme completo', '', ''], ['Tolete PR-24', '', ''], ['Dispositivo Taser', '', ''], ['Linterna', '', ''], ['Radio Handy', '', ''], ['Celular corporativo', '', '']], [80, 35, o.ANCHO - 115]);
+    o.y += 22;
+    doc.setDrawColor(...TINTA); doc.setLineWidth(0.3);
+    doc.line(o.M, o.y, o.M + 70, o.y); doc.line(o.W - o.M - 70, o.y, o.W - o.M, o.y);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(...TINTA);
+    doc.text('Firma del guardia', o.M + 35, o.y + 5, {align:'center'}); doc.text('Firma y sello de la empresa', o.W - o.M - 35, o.y + 5, {align:'center'});
+    try{ const sw = 30, sh = sw / SELLO_TINTA_AR; doc.addImage(SELLO_TINTA, 'PNG', o.W - o.M - 50, o.y - sh + 4, sw, sh); }catch(_){}
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(...GRIS);
+    doc.text('Fecha: ____ / ____ / ________', o.M + 35, o.y + 10, {align:'center'});
+    plantilla(doc, fechaTxt);
+    return doc;
+  }
+  return {pdfPropuesta, pdfApp, pdfReglamento, formulario, cargarPDF, prepDoc, agency};
 })();
 /* ===================== COMUNICADOS: circulares, comunicados, llamados de atención =====================
    Se guardan en la nube como tipo 'Config', edificio '__monitor__', detalle.clase = 'comunicado'.
@@ -6591,12 +6681,13 @@ const Comunicados = (() => {
     const ed = st.edif || '', mes = mesActual();
     b.innerHTML = `
       <div class="h2" style="margin-top:4px">Crear</div>
-      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
-        ${[['dNuevo', 'informe', 'Comunicado', 'Circular o llamado'], ['dProp', 'cobros', 'Propuesta', 'De servicio'], ['dApp', 'modulos', 'Presentación', 'Del sistema']].map(([id, ic, t, s]) => `
+      <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px">
+        ${[['dNuevo', 'informe', 'Comunicado', 'Circular o llamado'], ['dProp', 'cobros', 'Propuesta', 'De servicio'], ['dApp', 'modulos', 'Presentación', 'Del sistema'], ['dReg', 'candado', 'Reglamento', 'Interno de guardias']].map(([id, ic, t, s]) => `
         <button class="card" id="${id}" style="margin:0;padding:12px 6px;display:flex;flex-direction:column;align-items:center;gap:6px;border:1px solid var(--line);font:inherit;color:inherit;cursor:pointer">
           <span style="color:var(--acc)">${icono(ic, 24)}</span><b style="font-size:14px">${t}</b><small style="color:var(--mute);font-size:12px;line-height:1.2">${s}</small></button>`).join('')}
       </div>
       <div id="dAppOps" class="acts" hidden style="margin-top:8px"><button class="btn" id="dAppVer" style="flex:1">Ver presentación</button><button class="btn" id="dAppDes" style="flex:1">Descargar</button></div>
+      <div id="dRegOps" class="acts" hidden style="margin-top:8px"><button class="btn" id="dRegVer" style="flex:1">Ver reglamento</button><button class="btn" id="dRegDes" style="flex:1">Descargar</button></div>
       <div id="dMsg"></div>
       <div class="h2">Advertencias de ${esc(ed)} · ${esc(mesTxt(mes))}</div>
       <div class="card" id="dAdv"><div class="empty" style="padding:10px">Cargando advertencias…</div></div>
@@ -6633,7 +6724,14 @@ const Comunicados = (() => {
     const t = ev.target;
     if(t.closest('#dNuevo')) return formulario({});
     if(t.closest('#dProp')) return Propuestas.formulario({}, apiProp);
-    if(t.closest('#dApp')){ const o = $('#dAppOps'); if(o) o.hidden = !o.hidden; return; }
+    if(t.closest('#dApp')){ const o = $('#dAppOps'); if(o) o.hidden = !o.hidden; if($('#dRegOps')) $('#dRegOps').hidden = true; return; }
+    if(t.closest('#dReg')){ const o = $('#dRegOps'); if(o) o.hidden = !o.hidden; if($('#dAppOps')) $('#dAppOps').hidden = true; return; }
+    if(t.closest('#dRegVer') || t.closest('#dRegDes')){
+      msg('Armando el reglamento…', true);
+      try{ await Propuestas.cargarPDF(); }catch(_){ return msg('Sin conexión: no se pudo cargar el generador de PDF.'); }
+      try{ const doc = Propuestas.pdfReglamento(); $('#dMsg').innerHTML = ''; if(t.closest('#dRegVer')) ver(doc); else compartir(doc, 'Reglamento interno Osiris Security.pdf'); }catch(err){ msg('No se pudo armar el PDF: ' + err.message); }
+      return;
+    }
     if(t.closest('#dAppVer') || t.closest('#dAppDes')){
       msg('Armando la presentación…', true);
       try{ await Propuestas.cargarPDF(); }catch(_){ return msg('Sin conexión: no se pudo cargar el generador de PDF.'); }
