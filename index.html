@@ -6485,23 +6485,155 @@ const Comunicados = (() => {
   }
   const ETQ = {tarde:'Ronda tarde', saltada:'Ronda no hecha', uniforme:'Sin uniforme', ingreso:'Ingreso tarde', tarjeta:'Tarjeta no devuelta', otra:'Otra'};
 
-  /* ---------- texto pegado: lo acomoda en párrafos y viñetas ---------- */
-  function acomodar(t){
-    const lineas = String(t || '').replace(/\r/g, '').split('\n');
-    const bloques = []; let cur = null;
-    const esVineta = l => /^\s*([-•*·▪●]|\d{1,2}[.)]|[a-z][.)])\s+/i.test(l);
-    for(const l of lineas){
-      if(!l.trim()){ cur = null; continue; }
-      if(esVineta(l)){ cur = {v:true, t:l.trim().replace(/^([-•*·▪●])\s+/, '')}; bloques.push(cur); continue; }
-      if(cur && !cur.v) cur.t += ' ' + l.trim();
-      else if(cur && cur.v && !/[.:;!?]$/.test(cur.t)) cur.t += ' ' + l.trim();
-      else { cur = {v:false, t:l.trim()}; bloques.push(cur); }
+  /* ---------- texto del contenido ----------
+     Marcas que usa el contenido (texto simple, se guarda tal cual):
+       **texto**  negrita            ## texto   subtítulo
+       - texto    viñeta             1. texto   punto numerado
+       > texto    párrafo con sangría (debajo de una viñeta)
+     Los bloques van separados por una línea en blanco. */
+  const RX_VIN = /^\s*[-•*·▪●◦]\s+/, RX_NUM = /^\s*(\d{1,2}|[a-z])[.)]\s+/i;
+  function bloques(c){
+    const out = [];
+    for(const crudo of String(c || '').replace(/\r/g, '').split(/\n{2,}/)){
+      let cur = null;
+      for(const l0 of crudo.split('\n')){
+        const l = l0.trim(); if(!l) continue;
+        let m;
+        if(/^#{1,3}\s+/.test(l)) out.push(cur = {k:'h', t:l.replace(/^#{1,3}\s+/, '')});
+        else if(/^>\s*/.test(l)) out.push(cur = {k:'i', t:l.replace(/^>\s*/, '')});
+        else if(RX_VIN.test(l)) out.push(cur = {k:'v', t:l.replace(RX_VIN, '')});
+        else if((m = RX_NUM.exec(l)) && !/^\d{1,2}[.)]\d/.test(l)) out.push(cur = {k:'n', num:m[1] + (l.trim()[m[1].length] === ')' ? ')' : '.'), t:l.replace(RX_NUM, '')});
+        else if(cur && cur.k !== 'h') cur.t += ' ' + l;
+        else out.push(cur = {k:'p', t:l});
+      }
     }
-    return bloques.map(b => {
-      let x = limpiarTexto(b.t.replace(/^(\d{1,2}[.)]|[a-z][.)])\s+/i, m => m.trim() + ' '));
-      if(!b.v && !/[.:!?)"]$/.test(x)) x += '.';
-      return (b.v ? '- ' : '') + x;
-    }).join('\n\n');
+    return out.filter(b => b.t.replace(/\*\*/g, '').trim());
+  }
+  /* "**a** b" -> [{t:'a', b:true}, {t:' b', b:false}] */
+  function runs(t, todoNegrita){
+    const out = []; let neg = false;
+    for(const pz of String(t || '').split('**')){ if(pz) out.push({t:pz, b:todoNegrita || neg}); neg = !neg; }
+    return out;
+  }
+  const sinMarcas = t => String(t || '').replace(/\*\*/g, '');
+  const limpio = s => { let x = String(s || '').replace(/\s+/g, ' ').replace(/\s+([,.;:!?])/g, '$1').replace(/\*\*\s+\*\*/g, ' ').trim();
+    const i = x.search(/[A-Za-zÁÉÍÓÚÑáéíóúñ]/); if(i >= 0) x = x.slice(0, i) + x[i].toUpperCase() + x.slice(i + 1); return x; };
+  function aTexto(bs){
+    return bs.map(b => (b.k === 'h' ? '## ' : b.k === 'v' ? '- ' : b.k === 'n' ? b.num + ' ' : b.k === 'i' ? '> ' : '') + b.t).join('\n\n');
+  }
+  /* acomoda texto pegado: separa títulos, viñetas y numerados, pone en negrita
+     el encabezado de cada punto ("Asunto:", "Ingreso y verificación:") y
+     mete con sangría los párrafos que explican una viñeta */
+  function acomodar(t){
+    const lineas = String(t || '').replace(/\r/g, '').replace(/ /g, ' ').split('\n');
+    const bs = []; let cur = null, blanco = true;
+    const marca = l => /^#{1,3}\s+|^>\s*/.test(l) || RX_VIN.test(l) || (RX_NUM.test(l) && !/^\d{1,2}[.)]\d/.test(l));
+    for(const l0 of lineas){
+      const l = l0.trim();
+      if(!l){ cur = null; blanco = true; continue; }
+      const completa = cur && /[.:;!?)"»]$/.test(sinMarcas(cur.t).trim());
+      const sigue = cur && !marca(l) && !blanco && cur.k !== 'h' && (!completa && /^[a-záéíóúñ(,]/.test(l));
+      if(sigue){ cur.t += ' ' + l; continue; }
+      blanco = false;
+      const b = bloques(l)[0]; if(!b) continue;
+      bs.push(cur = b);
+    }
+    for(const b of bs){
+      let x = limpio(b.t);
+      const plano = sinMarcas(x);
+      /* numerado corto sin punto final = subtítulo ("1. Objetivo del informe") */
+      if(b.k === 'n' && /^\d/.test(b.num) && plano.length <= 70 && !/[.:;]$/.test(plano) && !plano.includes(':')){ b.k = 'h'; x = b.num + ' ' + plano; }
+      /* línea corta sola, sin punto final y sin dos puntos = título */
+      else if(b.k === 'p' && plano.length <= 75 && !/[.,;:!?]$/.test(plano) && !/^[^:]{1,26}:\s/.test(plano) && !/^(atentamente|saludos|cordialmente)/i.test(plano)
+        && (plano === plano.toUpperCase() || plano.split(/\s+/).length <= 9)) b.k = 'h';
+      /* encabezado del punto en negrita */
+      if(b.k !== 'h' && !x.startsWith('**')){
+        const m = /^([^:]{2,70}?):\s+(\S.*)$/.exec(x);
+        if(m && !/[.!?]/.test(m[1]) && (b.k !== 'p' || m[1].length <= 26)) x = `**${m[1].trim()}:** ${m[2]}`;
+      }
+      if(b.k === 'h') x = sinMarcas(x);
+      const etiqueta = b.k === 'p' && /^\*\*[^*]{1,28}:\*\*/.test(x) && sinMarcas(x).length <= 160;
+      if(!etiqueta && (b.k === 'p' || b.k === 'v' || b.k === 'n' || b.k === 'i') && !/[.:!?)"»;]$/.test(sinMarcas(x).trim())) x += '.';
+      b.t = x;
+    }
+    /* párrafo debajo de una viñeta, con otra viñeta más abajo en la misma sección: va con sangría */
+    for(let i = 0; i < bs.length; i++){
+      if(bs[i].k !== 'p') continue;
+      const ant = bs[i - 1]; if(!ant || !['v', 'n', 'i'].includes(ant.k)) continue;
+      let hay = false;
+      for(let j = i + 1; j < bs.length && bs[j].k !== 'h'; j++) if(bs[j].k === 'v' || bs[j].k === 'n'){ hay = true; break; }
+      if(hay) bs[i].k = 'i';
+    }
+    return aTexto(bs);
+  }
+  /* pegado desde Word, Google Docs o el correo: conserva negritas, listas, títulos y sangrías */
+  function htmlAMarcas(html){
+    const dom = new DOMParser().parseFromString(html, 'text/html');
+    dom.querySelectorAll('style,script,meta,title,head').forEach(n => n.remove());
+    const negrita = el => {
+      for(let n = el; n && n !== dom.body; n = n.parentElement){
+        const fw = (n.style && n.style.fontWeight) || '';
+        if(fw === 'normal' || fw === '400') return false;
+        if(/^(b|strong)$/i.test(n.tagName) || fw === 'bold' || +fw >= 600) return true;
+        if(/^h[1-6]$/i.test(n.tagName)) return true;
+      }
+      return false;
+    };
+    const lineas = []; let actual = null;
+    const nueva = pref => { actual = {pref, partes:[]}; lineas.push(actual); };
+    const BLOQ = /^(P|DIV|LI|H[1-6]|TR|BLOCKQUOTE|UL|OL|TABLE|SECTION|ARTICLE)$/;
+    function recorrer(n){
+      if(n.nodeType === 3){
+        const t = n.nodeValue.replace(/\s+/g, ' '); if(!t.trim() && !(actual && actual.partes.length)) return;
+        if(!actual) nueva('');
+        const el = n.parentElement;
+        if(el && el.closest('[style*="mso-list:Ignore"],[style*="mso-list: Ignore"]')){
+          const s = t.trim(); if(s){ actual.pref = /^[\d]+[.)]$|^[a-z][.)]$/i.test(s) ? s + ' ' : '- '; } return;
+        }
+        actual.partes.push({t, b:negrita(el)}); return;
+      }
+      if(n.nodeType !== 1) return;
+      const tag = n.tagName;
+      if(tag === 'BR'){ nueva(actual ? actual.pref.replace(/^(- |\d+[.)] |[a-z][.)] )$/i, '> ') : ''); return; }
+      if(BLOQ.test(tag) && !/^(UL|OL|TABLE)$/.test(tag)){
+        let pref = '';
+        if(tag === 'LI'){ const ol = n.parentElement && n.parentElement.tagName === 'OL';
+          pref = ol ? ([...n.parentElement.children].filter(c => c.tagName === 'LI').indexOf(n) + (+n.parentElement.getAttribute('start') || 1)) + '. ' : '- '; }
+        else if(/^H[1-6]$/.test(tag)) pref = '## ';
+        else { const ml = parseFloat((n.getAttribute('style') || '').match(/margin-left:\s*([\d.]+)/)?.[1] || 0);
+          const ti = parseFloat((n.getAttribute('style') || '').match(/text-indent:\s*(-?[\d.]+)/)?.[1] || 0);
+          if(/mso-list/.test(n.getAttribute('style') || '')) pref = '- ';
+          else if(ml >= 18 && ti >= 0) pref = '> '; }
+        nueva(pref);
+        n.childNodes.forEach(recorrer);
+        actual = null; return;
+      }
+      n.childNodes.forEach(recorrer);
+    }
+    dom.body.childNodes.forEach(recorrer);
+    const out = [];
+    for(const l of lineas){
+      let s = '', nb = false;
+      for(const p of l.partes){
+        if(!p.t) continue;
+        if(p.b && !nb){ const lead = p.t.match(/^\s*/)[0]; s += lead + '**' + p.t.slice(lead.length); nb = true; }
+        else if(!p.b && nb){ s = s.replace(/(\s*)$/, '**$1'); s += p.t; nb = false; }
+        else s += p.t;
+      }
+      if(nb) s = s.replace(/\s*$/, '**');
+      s = s.replace(/\*\*\s*\*\*/g, ' ').replace(/\*\*(\s+)/g, (m, sp, i, all) => m).replace(/\s+/g, ' ').trim();
+      let txt = s.replace(/^\*\*\s*\*\*/, '').trim();
+      if(!sinMarcas(txt).trim()) continue;
+      /* símbolos de viñeta de Word al inicio */
+      txt = txt.replace(/^(\*\*)?\s*[·•▪●o§]\s+/, (m, a) => { l.pref = l.pref || '- '; return a || ''; });
+      /* párrafo entero en negrita y corto: título */
+      let pref = l.pref;
+      const todo = /^\*\*[^*]+\*\*$/.test(txt);
+      if(!pref && todo && sinMarcas(txt).length <= 90){ pref = '## '; }
+      if(pref === '## ') txt = sinMarcas(txt);
+      out.push(pref + txt);
+    }
+    return out.join('\n\n');
   }
 
   /* ---------- PDF con plantilla ---------- */
@@ -6533,42 +6665,81 @@ const Comunicados = (() => {
       y += ls.length * 5 + 1.5;
     }
     y += 1; doc.setDrawColor(...TINTA); doc.setLineWidth(0.35); doc.line(M, y, R, y); y += 9;
-    /* cuerpo: en "una sola página" la letra se achica lo justo para que todo
+    /* cuerpo: títulos, párrafos, viñetas, numerados y sangrías, con negritas.
+       En "una sola página" la letra se achica lo justo para que todo
        (texto, cierre y firmas) entre en la hoja */
-    const parrafos = String(d.contenido || '').replace(/\r/g, '').replace(/\n(?=\s*[-•]\s)/g, '\n\n').split(/\n{2,}/).map(s => s.trim()).filter(Boolean);
+    const bs = bloques(d.contenido);
     const cierre = d.firmaRecibe ? 54 : 48;
-    const altoCuerpo = tam => {
-      doc.setFont('helvetica', 'normal'); doc.setFontSize(tam);
-      const lh = tam * 0.5; let alto = 0, ant = false;
-      for(const p of parrafos){ const v = p.startsWith('- '); if(ant && !v) alto += 2.2; ant = v;
-        alto += doc.splitTextToSize(pdfTxt(v ? p.slice(2) : p).replace(/\s*\n\s*/g, ' '), v ? ANCHO - 7 : ANCHO).length * lh + (v ? 1.2 : 3.2); }
+    const SANG = 7;
+    const fuente = b => doc.setFont('helvetica', b ? 'bold' : 'normal');
+    /* parte las palabras en líneas que entran en el ancho w */
+    function partir(rs, w){
+      const pal = [];
+      for(const r of rs){
+        const tx = String(r.t).replace(/[→⇒]/g, '->').replace(/[–—]/g, '-').replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/…/g, '...').replace(/•/g, '-').replace(/[^\x00-\xFF]/g, '');
+        const trozos = tx.split(/(\s+)/);
+        for(const z of trozos){
+          if(!z) continue;
+          if(/^\s+$/.test(z)){ if(pal.length) pal[pal.length - 1].esp = true; continue; }
+          const ult = pal[pal.length - 1];
+          if(ult && !ult.esp) ult.ps.push({t:z, b:r.b}); else pal.push({ps:[{t:z, b:r.b}], esp:false});
+        }
+      }
+      const ancho = p => p.ps.reduce((s, q) => { fuente(q.b); return s + doc.getTextWidth(q.t); }, 0);
+      fuente(false); const ESP = doc.getTextWidth(' ');
+      const lns = []; let cur = [], wc = 0;
+      for(const p of pal){
+        p.w = ancho(p);
+        const nw = cur.length ? wc + ESP + p.w : p.w;
+        if(cur.length && nw > w){ lns.push({ps:cur, w:wc}); cur = [p]; wc = p.w; }
+        else { cur.push(p); wc = nw; }
+      }
+      if(cur.length) lns.push({ps:cur, w:wc});
+      return {lns, ESP};
+    }
+    function linea(l, x, yy, w, just, ESP){
+      const gap = just && l.ps.length > 1 ? ESP + (w - l.w) / (l.ps.length - 1) : ESP;
+      let xx = x;
+      for(const p of l.ps){ for(const q of p.ps){ fuente(q.b); doc.text(q.t, xx, yy); xx += doc.getTextWidth(q.t); } xx += gap; }
+    }
+    /* dibuja (o solo mide si dib = false) todo el cuerpo con letra tam */
+    function cuerpo(tam, dib, saltoF){
+      doc.setFontSize(tam); doc.setTextColor(...TINTA);
+      const LH = tam * 0.5; let alto = 0, ant = null;
+      for(const b of bs){
+        const lista = b.k === 'v' || b.k === 'n', sang = lista || b.k === 'i';
+        let antes = 0;
+        if(b.k === 'h') antes = ant ? 2.6 : 0;
+        else if(ant && (ant.k === 'v' || ant.k === 'n' || ant.k === 'i') && !sang) antes = 1.6;
+        const x0 = sang ? M + SANG : M, w = sang ? ANCHO - SANG : ANCHO;
+        if(b.k === 'h') doc.setFontSize(tam + 0.5);
+        const {lns, ESP} = partir(runs(b.t, b.k === 'h'), w);
+        alto += antes; if(dib) y += antes;
+        for(let i = 0; i < lns.length; i++){
+          if(dib){
+            saltoF(b.k === 'h' && i === 0 ? LH * 3 : LH);
+            if(i === 0 && b.k === 'v'){ doc.setFillColor(...TINTA); doc.circle(M + 2.4, y - LH * 0.28, 0.85, 'F'); }
+            if(i === 0 && b.k === 'n'){ fuente(true); doc.text(pdfTxt(b.num), M + 1, y); }
+            linea(lns[i], x0, y, w, b.k !== 'h' && i < lns.length - 1, ESP);
+            y += b.k === 'h' ? LH * 1.04 : LH;
+          }
+          alto += b.k === 'h' ? LH * 1.04 : LH;
+        }
+        if(b.k === 'h') doc.setFontSize(tam);
+        const desp = b.k === 'h' ? 1.4 : lista ? 1.8 : b.k === 'i' ? 2.4 : 3.2;
+        alto += desp; if(dib) y += desp;
+        ant = b;
+      }
+      fuente(false);
       return alto;
-    };
+    }
     let tam = 11;
     /* si ni con letra 8.5 entra en una hoja, sigue en las hojas que necesite */
-    const unaPag = d.unaPagina !== false && y + altoCuerpo(8.5) + cierre <= BOT;
-    if(unaPag) while(tam > 8.5 && y + altoCuerpo(tam) + cierre > BOT) tam -= 0.25;
+    const unaPag = d.unaPagina !== false && y + cuerpo(8.5, false) + cierre <= BOT;
+    if(unaPag) while(tam > 8.5 && y + cuerpo(tam, false) + cierre > BOT) tam -= 0.25;
     const saltoC = h => { if(!unaPag) salto(h); };
+    cuerpo(tam, true, saltoC);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(tam); doc.setTextColor(...TINTA);
-    const LH = tam * 0.5;
-    let antVin = false;
-    for(const p of parrafos){
-      const vin = p.startsWith('- ');
-      if(antVin && !vin) y += 2.2;
-      antVin = vin;
-      const txt = pdfTxt(vin ? p.slice(2) : p).replace(/\s*\n\s*/g, ' ');
-      const x0 = vin ? M + 7 : M, w = vin ? ANCHO - 7 : ANCHO;
-      const ls = doc.splitTextToSize(txt, w);
-      for(let i = 0; i < ls.length; i++){
-        saltoC(LH);
-        if(vin && i === 0){ doc.setFillColor(...TINTA); doc.circle(M + 2.6, y - 1.4, 0.8, 'F'); }
-        const ultima = i === ls.length - 1;
-        if(ultima) doc.text(ls[i], x0, y);
-        else doc.text(ls[i], x0, y, {align:'justify', maxWidth:w});
-        y += LH;
-      }
-      y += vin ? 1.2 : 3.2;
-    }
     /* cierre y firmas */
     saltoC(52);
     y += 4; doc.setFontSize(Math.min(11, tam + 0.5)); doc.text('Atentamente,', M, y);
@@ -6635,6 +6806,110 @@ const Comunicados = (() => {
     setTimeout(() => URL.revokeObjectURL(url), 120000);
   }
 
+  /* ---------- Word editable (.docx) con la misma plantilla ----------
+     Se arma a mano (OOXML dentro de un zip) para no depender de otra librería */
+  const xe = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const b64aBytes = u => { const b = atob(String(u).split(',')[1]); const a = new Uint8Array(b.length); for(let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; };
+  async function docx(d){
+    const JSZip = await cargarJSZip();
+    const e = S.emp, NAVY = '496D7F', ROJO_H = 'B2181E', TINTA_H = '181C24', GRIS_H = '68707C';
+    const tipoTx = d.tipo === 'Otro' ? (d.tipoOtro || 'Documento') : d.tipo;
+    const r = (t, o = {}) => `<w:r><w:rPr>${o.b ? '<w:b/>' : ''}${o.col ? `<w:color w:val="${o.col}"/>` : ''}${o.sz ? `<w:sz w:val="${o.sz * 2}"/><w:szCs w:val="${o.sz * 2}"/>` : ''}${o.sp ? `<w:spacing w:val="${o.sp}"/>` : ''}</w:rPr><w:t xml:space="preserve">${xe(t)}</w:t></w:r>`;
+    const rr = (t, todo, o = {}) => runs(t, todo).map(q => r(q.t, {...o, b: q.b})).join('');
+    const p = (inner, pp = '') => `<w:p><w:pPr>${pp}</w:pPr>${inner}</w:p>`;
+    /* imágenes */
+    /* marca de agua ya aclarada (así se ve igual en Word, Google Docs o LibreOffice) */
+    const marca = await new Promise(ok => { const im = new Image();
+      im.onload = () => { const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; const g = c.getContext('2d'); g.globalAlpha = 0.07; g.drawImage(im, 0, 0); ok(c.toDataURL('image/png')); };
+      im.onerror = () => ok(LOGO_OSIRIS_COLOR); im.src = LOGO_OSIRIS_COLOR; });
+    const IM = [['logo', LOGO_OSIRIS], ['marca', marca], ['sello', SELLO_TINTA]];
+    const EMU = mm => Math.round(mm * 36000);
+    let idImg = 10;
+    const dibujo = (rid, wmm, hmm, ancla) => {
+      const id = idImg++, cx = EMU(wmm), cy = EMU(hmm);
+      const graf = `<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${id}" name="img${id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rid}"></a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>`;
+      if(!ancla) return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${id}" name="img${id}"/>${graf}</wp:inline></w:drawing></w:r>`;
+      return `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="0" behindDoc="1" locked="1" layoutInCell="0" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom="page"><wp:align>center</wp:align></wp:positionV><wp:extent cx="${cx}" cy="${cy}"/><wp:wrapNone/><wp:docPr id="${id}" name="marca${id}"/>${graf}</wp:anchor></w:drawing></w:r>`;
+    };
+    const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
+    /* encabezado: franja de color con el logo, línea roja y marca de agua */
+    const derecha = ['Seguridad y vigilancia' + (EMPRESA.nit ? '  |  NIT ' + EMPRESA.nit : ''), e.web].filter(Boolean);
+    const header = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr ${NS}>
+<w:tbl><w:tblPr><w:tblW w:w="12240" w:type="dxa"/><w:tblInd w:w="-1247" w:type="dxa"/><w:tblLayout w:type="fixed"/>
+<w:tblBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/><w:bottom w:val="single" w:sz="18" w:color="${ROJO_H}"/></w:tblBorders>
+<w:tblCellSpacing w:w="0" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="${NAVY}"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr>
+<w:tblGrid><w:gridCol w:w="6120"/><w:gridCol w:w="6120"/></w:tblGrid>
+<w:tr><w:trPr><w:trHeight w:val="1580" w:hRule="exact"/></w:trPr>
+<w:tc><w:tcPr><w:tcW w:w="6120" w:type="dxa"/><w:tcBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:right w:val="nil"/></w:tcBorders><w:shd w:val="clear" w:color="auto" w:fill="${NAVY}"/><w:vAlign w:val="center"/></w:tcPr>${p(dibujo('rLogo', 40, 18.8) + dibujo('rMarca', 124, 58.4, true), '<w:ind w:left="1020"/><w:spacing w:before="0" w:after="0"/>')}</w:tc>
+<w:tc><w:tcPr><w:tcW w:w="6120" w:type="dxa"/><w:tcBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:right w:val="nil"/></w:tcBorders><w:shd w:val="clear" w:color="auto" w:fill="${NAVY}"/><w:vAlign w:val="center"/></w:tcPr>${derecha.map(t => p(r(t, {col:'FFFFFF', sz:9}), '<w:jc w:val="right"/><w:ind w:right="1247"/><w:spacing w:before="0" w:after="40"/>')).join('')}</w:tc>
+</w:tr></w:tbl>${p('', '<w:spacing w:before="0" w:after="0"/><w:rPr><w:sz w:val="4"/></w:rPr>')}</w:hdr>`;
+    /* pie: contactos, número y página */
+    const pie = [e.web, e.telefono ? 'Tel. ' + e.telefono : '', e.correo, e.direccion].filter(Boolean).join('   |   ');
+    const campo = c => `<w:r><w:rPr><w:color w:val="${GRIS_H}"/><w:sz w:val="16"/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:rPr><w:color w:val="${GRIS_H}"/><w:sz w:val="16"/></w:rPr><w:instrText xml:space="preserve"> ${c} </w:instrText></w:r><w:r><w:rPr><w:color w:val="${GRIS_H}"/><w:sz w:val="16"/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:color w:val="${GRIS_H}"/><w:sz w:val="16"/></w:rPr><w:t>1</w:t></w:r><w:r><w:rPr><w:color w:val="${GRIS_H}"/><w:sz w:val="16"/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>`;
+    const footer = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr ${NS}>
+${p(r(pie, {col:GRIS_H, sz:8}), `<w:pBdr><w:top w:val="single" w:sz="6" w:space="4" w:color="${NAVY}"/></w:pBdr><w:jc w:val="center"/><w:spacing w:before="0" w:after="40"/>`)}
+${p(r(d.numero || '', {col:GRIS_H, sz:8}) + '<w:r><w:tab/></w:r>' + r('Página ', {col:GRIS_H, sz:8}) + campo('PAGE') + r(' de ', {col:GRIS_H, sz:8}) + campo('NUMPAGES'), '<w:tabs><w:tab w:val="right" w:pos="9746"/></w:tabs><w:spacing w:before="0" w:after="0"/>')}</w:ftr>`;
+    /* cuerpo */
+    const para = destinoTxt(d);
+    const filas = [['Lugar y fecha', `${e.ciudad || 'Santa Cruz de la Sierra'}, ${fechaLarga(d.fecha)}`], ['Para', para],
+      ['De', [d.firmante, d.cargo].filter(Boolean).join(' - ') || 'Gerencia - ' + (e.nombre || 'OSIRIS SECURITY')], ['Asunto', d.asunto || '']].filter(f => f[1]);
+    const tablaDatos = `<w:tbl><w:tblPr><w:tblW w:w="9746" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/></w:tblBorders><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1700"/><w:gridCol w:w="8046"/></w:tblGrid>`
+      + filas.map(([k, v]) => `<w:tr><w:tc><w:tcPr><w:tcW w:w="1700" w:type="dxa"/></w:tcPr>${p(r(k + ':', {b:true, col:GRIS_H, sz:10}), '<w:spacing w:before="0" w:after="60"/>')}</w:tc><w:tc><w:tcPr><w:tcW w:w="8046" w:type="dxa"/></w:tcPr>${p(r(v, {b:k === 'Asunto', sz:10}), '<w:spacing w:before="0" w:after="60"/>')}</w:tc></w:tr>`).join('') + '</w:tbl>';
+    const cuerpoX = [];
+    let ant = null;
+    for(const b of bloques(d.contenido)){
+      const sang = ['v', 'n', 'i'].includes(b.k);
+      const antes = b.k === 'h' && ant ? 160 : (ant && ['v', 'n', 'i'].includes(ant.k) && !sang ? 100 : 0);
+      if(b.k === 'h') cuerpoX.push(p(rr(b.t, true), `<w:keepNext/><w:spacing w:before="${antes}" w:after="80"/>`));
+      else if(b.k === 'v') cuerpoX.push(p(rr(b.t), `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:before="${antes}" w:after="100"/><w:ind w:left="400" w:hanging="260"/><w:jc w:val="both"/>`));
+      else if(b.k === 'n') cuerpoX.push(p(r(b.num, {b:true}) + '<w:r><w:tab/></w:r>' + rr(b.t), `<w:tabs><w:tab w:val="left" w:pos="400"/></w:tabs><w:spacing w:before="${antes}" w:after="100"/><w:ind w:left="400" w:hanging="400"/><w:jc w:val="both"/>`));
+      else if(b.k === 'i') cuerpoX.push(p(rr(b.t), `<w:spacing w:before="${antes}" w:after="140"/><w:ind w:left="400"/><w:jc w:val="both"/>`));
+      else cuerpoX.push(p(rr(b.t), `<w:spacing w:before="${antes}" w:after="180"/><w:jc w:val="both"/>`));
+      ant = b;
+    }
+    const l1 = d.firmante || d.cargo || 'Gerencia General', l2 = d.firmante ? (d.cargo || e.nombre || 'OSIRIS SECURITY') : (e.nombre || 'OSIRIS SECURITY');
+    const recibe = d.firmaRecibe ? [(d.personas || []).length === 1 ? d.personas[0] : 'Nombre, firma y C.I.', 'Fecha: ____ / ____ / ________'] : null;
+    const celdaFirma = (img, t1, t2s) => `<w:tc><w:tcPr><w:tcW w:w="4873" w:type="dxa"/><w:vAlign w:val="bottom"/></w:tcPr>${img ? p(img, '<w:jc w:val="center"/><w:spacing w:before="0" w:after="0"/>') : p('', '<w:spacing w:before="1100" w:after="0"/>')}`
+      + p(r(t1, {b:true, sz:10}), `<w:pBdr><w:top w:val="single" w:sz="4" w:space="4" w:color="5A5A5A"/></w:pBdr><w:jc w:val="center"/><w:spacing w:before="0" w:after="0"/><w:ind w:left="500" w:right="500"/>`)
+      + t2s.map(t => p(r(t, {col:GRIS_H, sz:9}), '<w:jc w:val="center"/><w:spacing w:before="0" w:after="0"/>')).join('') + '</w:tc>';
+    const firmas = `<w:tbl><w:tblPr><w:tblW w:w="9746" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="4873"/><w:gridCol w:w="4873"/></w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr>`
+      + (recibe ? celdaFirma('', 'Recibí conforme', recibe) : '<w:tc><w:tcPr><w:tcW w:w="4873" w:type="dxa"/></w:tcPr><w:p/></w:tc>')
+      + celdaFirma(dibujo('rSello', 34, 34 / SELLO_TINTA_AR), l1, [l2]) + '</w:tr></w:tbl>';
+    const body = [
+      p(r(tipoTx.toUpperCase(), {b:true, sz:20, sp:30, col:TINTA_H}), '<w:jc w:val="center"/><w:spacing w:before="120" w:after="0"/>'),
+      p(r('N° ' + (d.numero || ''), {b:true, sz:10.5, col:ROJO_H}), '<w:jc w:val="center"/><w:spacing w:before="40" w:after="240"/>'),
+      tablaDatos,
+      p('', `<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="${TINTA_H}"/></w:pBdr><w:spacing w:before="0" w:after="280"/>`),
+      ...cuerpoX,
+      p(r('Atentamente,'), '<w:keepNext/><w:spacing w:before="200" w:after="120"/>'),
+      firmas, p('')
+    ].join('');
+    const documento = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NS}><w:body>${body}
+<w:sectPr><w:headerReference w:type="default" r:id="rHdr"/><w:footerReference w:type="default" r:id="rFtr"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="2440" w:right="1247" w:bottom="1500" w:left="1247" w:header="0" w:footer="420" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+    const estilos = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Arial" w:cs="Arial"/><w:color w:val="${TINTA_H}"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="es-BO"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`;
+    const numeracion = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="400" w:hanging="260"/></w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:color w:val="${TINTA_H}"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`;
+    const z = new JSZip();
+    z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>');
+    z.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>');
+    z.file('docProps/core.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${xe(d.asunto || tipoTx)}</dc:title><dc:creator>Osiris Security</dc:creator></cp:coreProperties>`);
+    z.file('word/_rels/document.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rSty" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rNum" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/><Relationship Id="rHdr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rFtr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rSello" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/sello.png"/></Relationships>');
+    z.file('word/_rels/header1.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/><Relationship Id="rMarca" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/marca.png"/></Relationships>');
+    z.file('word/document.xml', documento); z.file('word/styles.xml', estilos); z.file('word/numbering.xml', numeracion);
+    z.file('word/header1.xml', header); z.file('word/footer1.xml', footer);
+    for(const [n, u] of IM) z.file('word/media/' + n + '.png', b64aBytes(u));
+    return z.generateAsync({type:'blob', mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
+  }
+  /* descarga directa (sin el menú de compartir) */
+  function descargar(blob, nombre){
+    nombre = nombre.replace(/[\\/:*?"<>|]/g, '');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre; document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  }
+  async function bajarWord(d, msgF){
+    try{ const blob = await docx(d); descargar(blob, nombreArchivo(d).replace(/\.pdf$/, '.docx')); msgF && msgF('Word descargado. Puedes editarlo en Word o en Google Docs.', true); }
+    catch(err){ msgF ? msgF('No se pudo armar el Word: ' + err.message) : alert('No se pudo armar el Word: ' + err.message); }
+  }
+
   /* ---------- pantalla principal: planilla ---------- */
   async function pintar(forzar){
     const b = box(); if(!b) return;
@@ -6664,7 +6939,7 @@ const Comunicados = (() => {
           <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><b>${esc(d.tipo === 'Otro' ? (d.tipoOtro || 'Documento') : d.tipo)} ${esc(d.numero)}</b><small style="color:var(--mute)">${esc(fCorta(d.fecha))}</small></div>
           <div style="font-size:14px;margin-top:2px">${esc(d.asunto || '(sin asunto)')}</div>
           <div style="font-size:13px;color:var(--mute);margin-top:2px">Para: ${esc(destinoTxt(d) || '-')}</div>
-          <div class="acts" style="margin-top:6px"><button class="btn" data-da="ver">Ver PDF</button><button class="btn" data-da="share">Compartir</button><button class="btn" data-da="editar">Editar</button><button class="btn" data-da="copia">Duplicar</button><button class="btn" data-da="quitar" style="color:var(--bad)">Quitar</button></div>
+          <div class="acts" style="margin-top:6px"><button class="btn" data-da="ver">Ver PDF</button><button class="btn" data-da="share">Compartir</button><button class="btn" data-da="word">Word</button><button class="btn" data-da="editar">Editar</button><button class="btn" data-da="copia">Duplicar</button><button class="btn" data-da="quitar" style="color:var(--bad)">Quitar</button></div>
         </div>`).join('') : '<div class="empty" style="padding:14px">Todavía no hay documentos.</div>'}</div>`;
     pintarAdvertencias(ed, mes);
   }
@@ -6721,6 +6996,7 @@ const Comunicados = (() => {
       catch(err){ alert('No se pudo: ' + err.message); }
       return;
     }
+    if(a.dataset.da === 'word'){ if(d.tipo === 'Propuesta') return alert('La propuesta se descarga solo en PDF.'); return bajarWord(d); }
     try{ await Propuestas.cargarPDF(); }catch(_){ return alert('Sin conexión: no se pudo cargar el generador de PDF.'); }
     if(a.dataset.da === 'ver') ver(pdf(d)); else compartir(pdf(d), nombreArchivo(d));
   }
@@ -6764,16 +7040,33 @@ const Comunicados = (() => {
         <label class="field"><span>Otros destinatarios (opcional)</span><input id="fOtro" value="${esc(F.otro)}" placeholder="Ej. Señor administrador"></label>
         <label class="field"><span>Nombre del condominio o edificio (opcional: si no, se usa el elegido arriba)</span><input id="fEdTx" value="${esc(F.edTexto)}" placeholder="Ej. Condominio Zafiro I"></label>
         <label class="field"><span>Asunto</span><input id="fAsunto" value="${esc(F.asunto)}" placeholder="Ej. Uso obligatorio del uniforme"></label>
-        <label class="field"><span>Contenido (pega aquí el texto)</span><textarea id="fCont" rows="12" style="width:100%;font:inherit;line-height:1.45">${esc(F.contenido)}</textarea></label>
+        <label class="field"><span>Contenido (pega aquí el texto)</span></label>
+        <div class="acts" style="margin:0 0 6px"><button class="btn" id="fNeg"><b>N</b> Negrita</button><button class="btn" id="fSub">Subtítulo</button><button class="btn" id="fVin">Viñeta</button><button class="btn" id="fSang">Sangría</button></div>
+        <textarea id="fCont" rows="14" style="width:100%;font:inherit;line-height:1.45">${esc(F.contenido)}</textarea>
         <div class="acts" style="margin-top:4px"><button class="btn" id="fAcomodar">Acomodar texto</button><button class="btn" id="fOrto">Acomodar y corregir ortografía</button></div>
-        <small style="color:var(--mute);display:block;margin-top:6px">Deja una línea en blanco entre párrafos. Las líneas que empiezan con "-" salen como viñetas.</small>
+        <small style="color:var(--mute);display:block;margin-top:6px">Al pegar desde Word se conservan negritas, títulos y listas. Marcas: <b>**negrita**</b> · <b>## subtítulo</b> · <b>- viñeta</b> · <b>1. numerado</b> · <b>&gt; sangría</b>. Deja una línea en blanco entre párrafos.</small>
         <div class="dos" style="margin-top:8px"><label class="field"><span>Firma (nombre)</span><input id="fFirm" value="${esc(F.firmante)}" placeholder="Nombre de quien firma"></label>
           <label class="field"><span>Cargo</span><input id="fCargo" value="${esc(F.cargo)}"></label></div>
         <label class="field" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="fUna" ${F.unaPagina !== false ? 'checked' : ''} style="width:auto"><span style="margin:0">Ajustar a una sola hoja (si no, el texto sigue en las hojas que necesite)</span></label>
         <label class="field" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="fRecibe" ${F.firmaRecibe ? 'checked' : ''} style="width:auto"><span style="margin:0">Agregar firma de "Recibí conforme"</span></label>
         <div id="dMsg"></div>
-        <div class="acts"><button class="btn" id="fVer">Ver PDF</button><button class="btn" id="fShare">Compartir</button><button class="btn prim" id="fGuardar">Guardar</button></div>
+        <div class="acts"><button class="btn" id="fVer">Ver PDF</button><button class="btn" id="fPdf">Descargar PDF</button><button class="btn" id="fWord">Descargar Word</button><button class="btn" id="fShare">Compartir</button><button class="btn prim" id="fGuardar">Guardar</button></div>
       </div>`;
+    /* pegar desde Word / Google Docs / correo: conserva el formato como marcas */
+    $('#fCont').addEventListener('paste', ev => {
+      const html = ev.clipboardData && ev.clipboardData.getData('text/html');
+      const txt = ev.clipboardData && ev.clipboardData.getData('text/plain');
+      if(!html && !txt) return;
+      let marcas = '';
+      try{ marcas = html ? acomodar(htmlAMarcas(html)) : acomodar(txt); }catch(_){ return; }
+      if(!marcas) return;
+      ev.preventDefault();
+      const ta = ev.target, a = ta.selectionStart, b = ta.selectionEnd, v = ta.value;
+      const pre = v.slice(0, a), sep = pre && !/\n\n$/.test(pre) ? (pre.endsWith('\n') ? '\n' : '\n\n') : '';
+      ta.value = pre + sep + marcas + v.slice(b);
+      ta.selectionStart = ta.selectionEnd = (pre + sep + marcas).length;
+      leerForm(); msg('Texto pegado y acomodado. Revísalo antes de guardar.', true);
+    });
     pintarPersonas();
   }
   async function pintarPersonas(){
@@ -6817,14 +7110,41 @@ const Comunicados = (() => {
     if(fe){ leerForm(); const e = fe.dataset.fe; F.edificios = F.edificios.includes(e) ? F.edificios.filter(x => x !== e) : [...F.edificios, e]; fe.classList.toggle('on'); return pintarPersonas(); }
     const fp = t.closest('[data-fp]');
     if(fp){ leerForm(); const n = fp.dataset.fp; F.personas = F.personas.includes(n) ? F.personas.filter(x => x !== n) : [...F.personas, n]; fp.classList.toggle('on'); return; }
+    const ta = $('#fCont');
+    const marcarLinea = pref => { const a = ta.selectionStart, v = ta.value, i = v.lastIndexOf('\n', a - 1) + 1;
+      const linea = v.slice(i).split('\n')[0], limpia = linea.replace(/^(#{1,3}\s+|-\s+|>\s*)/, '');
+      const nueva = linea.startsWith(pref) ? limpia : pref + limpia;
+      ta.value = v.slice(0, i) + nueva + v.slice(i + linea.length); ta.focus(); ta.selectionStart = ta.selectionEnd = i + nueva.length; leerForm(); };
+    if(t.closest('#fNeg')){ const a = ta.selectionStart, b = ta.selectionEnd, v = ta.value;
+      if(a === b) return msg('Selecciona el texto que quieres en negrita.');
+      const sel = v.slice(a, b), ya = /^\*\*[\s\S]*\*\*$/.test(sel), nuevo = ya ? sel.slice(2, -2) : '**' + sel.trim() + '**' + (/\s$/.test(sel) ? ' ' : '');
+      ta.value = v.slice(0, a) + nuevo + v.slice(b); ta.focus(); ta.selectionStart = a; ta.selectionEnd = a + nuevo.length; leerForm(); return; }
+    if(t.closest('#fSub')) return marcarLinea('## ');
+    if(t.closest('#fVin')) return marcarLinea('- ');
+    if(t.closest('#fSang')) return marcarLinea('> ');
+    if(t.closest('#fWord')){ const d = listo(); if(!d) return; msg('Armando el Word…', true); return bajarWord(d, msg); }
+    if(t.closest('#fPdf')){ const d = listo(); if(!d) return;
+      try{ await Propuestas.cargarPDF(); }catch(_){ return msg('Sin conexión: no se pudo cargar el generador de PDF.'); }
+      try{ descargar(pdf(d).output('blob'), nombreArchivo(d)); }catch(err){ msg('No se pudo armar el PDF: ' + err.message); }
+      return; }
     if(t.closest('#fAcomodar')){ leerForm(); $('#fCont').value = F.contenido = acomodar(F.contenido); return msg('Texto acomodado.', true); }
     if(t.closest('#fOrto')){
       leerForm(); const base = acomodar(F.contenido); msg('Corrigiendo…', true);
       try{
-        const partes = base.split('\n\n');
-        const sinVin = partes.map(p => p.startsWith('- ') ? p.slice(2) : p);
-        const corr = await corregirOrtografia(sinVin, [...S.guardias, ...F.personas]);
-        const out = partes.map((p, i) => (p.startsWith('- ') ? '- ' : '') + (corr[i] || sinVin[i])).join('\n\n');
+        /* se corrige solo el texto: las marcas (##, -, 1., >) y la negrita del encabezado se conservan */
+        const partes = base.split('\n\n').map(p => {
+          const m = /^(#{1,3}\s+|-\s+|>\s*|(?:\d{1,2}|[a-z])[.)]\s+)?(?:\*\*([^*]+)\*\*\s*)?([\s\S]*)$/i.exec(p);
+          const cuerpoT = m[3] || '', libre = !cuerpoT.includes('**');
+          return {pref: m[1] || '', lead: m[2] || '', cuerpo: cuerpoT, libre};
+        });
+        const textos = []; for(const q of partes){ if(q.lead) textos.push(q.lead); if(q.libre) textos.push(q.cuerpo); }
+        const corr = await corregirOrtografia(textos, [...S.guardias, ...F.personas]);
+        let k = 0;
+        const out = partes.map(q => {
+          const lead = q.lead ? (corr[k++] || q.lead) : '';
+          const cuerpoT = q.libre ? (corr[k++] || q.cuerpo) : q.cuerpo;
+          return q.pref + (lead ? '**' + lead + '** ' : '') + cuerpoT;
+        }).join('\n\n');
         if(S.form === F && $('#fCont')){ $('#fCont').value = F.contenido = out; msg('Texto acomodado y corregido. Revísalo antes de guardar.', true); }
       }catch(_){ if($('#fCont')){ $('#fCont').value = F.contenido = base; msg('Se acomodó el texto, pero no se pudo corregir la ortografía (sin conexión al corrector).'); } }
       return;
