@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -13,6 +13,9 @@
 <link rel="apple-touch-icon" href="osiris-icono-180.png">
 <meta name="theme-color" content="#496d7f">
 <title>Osiris Guardia · Demostración</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
 <style>
 :root{
   --bg:#f3f5f8; --card:#fff; --ink:#111827; --mute:#6b7280; --line:#e5e7eb; --chip:#eef2f7;
@@ -134,6 +137,36 @@ header{padding-top:calc(env(safe-area-inset-top) * 1.7 + 10px)}
 .volverG{position:fixed;left:0;top:50%;z-index:70;width:44px;height:44px;margin-top:-22px;border-radius:50%;background:#fff;color:#111827;
   display:flex;align-items:center;justify-content:center;box-shadow:0 4px 14px rgba(0,0,0,.3);opacity:0;pointer-events:none;transform:translateX(-50px)}
 .volverG.listo{background:var(--marca);color:#fff}
+/* ---- aspecto de la app Android (Material, azul marino) ---- */
+:root[data-theme="light"]{--bg:#F4F6F8;--card:#fff;--ink:#1b1d21;--mute:#5f6670;--line:#DDE3EA;--chip:#e9eef4;--acc:#0A335D;--acc-ink:#fff;--marca:#0A335D;--ok:#2E7D32;--bad:#C62828;--warn:#EF6C00;--info:#00838F}
+html,body{font-family:Roboto,-apple-system,"Segoe UI",sans-serif}
+.material-icons{font-family:'Material Icons';font-weight:normal;font-style:normal;line-height:1;display:inline-block;-webkit-font-smoothing:antialiased;font-feature-settings:'liga'}
+header{background:#0A335D;padding:calc(env(safe-area-inset-top) + 12px) 16px 12px}
+.top img{display:none}
+.tit b{font-size:17px;font-weight:500;letter-spacing:.3px}
+.tit small{font-size:12px;opacity:.72}
+.card{border:0;border-radius:18px;box-shadow:0 1px 3px rgba(16,24,40,.10),0 1px 2px rgba(16,24,40,.06)}
+.btn{border-radius:14px}
+.prim{height:54px;font-size:17px;font-weight:600;border-radius:14px}
+.field input,.field select,.field textarea,.inp{border-color:#DDE3EA;min-height:52px}
+.flSaludo{background:linear-gradient(135deg,#0A335D,#1E6FB8);border-radius:20px;padding:18px;color:#fff;margin-bottom:14px}
+.flSaludo .g{font-size:22px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.flSaludo .e{color:rgba(255,255,255,.72);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.flSaludo .f{display:flex;align-items:center;gap:6px;color:rgba(255,255,255,.72);font-size:13px;margin-top:10px}
+.flSaludo .f span:last-child::first-letter{text-transform:uppercase}
+.flSaludo .chip{display:inline-flex;align-items:center;gap:5px;background:#2E7D32;border-radius:20px;padding:4px 10px;font-size:12px;margin-top:10px}
+.flTurno{width:100%;height:62px;border:0;border-radius:14px;background:#2E7D32;color:#fff;font:700 18px Roboto,sans-serif;display:flex;align-items:center;justify-content:center;gap:8px;box-shadow:0 2px 4px rgba(0,0,0,.15)}
+.flTurno.fin{background:#455A64}
+.flSec{font-size:18px;font-weight:700;color:#0A335D;margin:22px 2px 8px}
+.flAcc{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.flA{height:88px;border:0;border-radius:18px;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;font:inherit;box-shadow:0 2px 4px rgba(0,0,0,.14)}
+.flA b{font-size:15px;font-weight:600}
+.flA.ancho{grid-column:1 / -1}
+.flMods{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.flM{border:0;background:#fff;border-radius:18px;padding:12px 6px;aspect-ratio:.92;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font:inherit;color:#1b1d21;box-shadow:0 1px 3px rgba(16,24,40,.12),0 1px 2px rgba(16,24,40,.06)}
+.flM .ico{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;color:#fff}
+.flM b{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.seg button.on{background:#0A335D;color:#fff}
 #demoBanda{display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:#b2181e;color:#fff;font-size:12px;font-weight:600;padding:6px 10px;border-radius:10px;margin-top:10px}
 #demoBanda span{flex:1;min-width:150px}
 #demoBanda button{background:rgba(255,255,255,.18);color:#fff;border:0;border-radius:8px;font:inherit;font-size:12px;padding:5px 9px}
@@ -833,13 +866,13 @@ function pintar(){
 }
 $('#atras').innerHTML = icono('atras', 22);
 $('#atras').onclick = volver;
-function cabecera(){
+function cabeceraWeb(){
   $('#titulo').textContent = G.ed + (G.link.bloque ? ' · ' + G.link.bloque : '');
   $('#subt').textContent = G.turno ? 'De turno: ' + G.turno.nombre : 'Sin turno abierto';
 }
 
 /* ---------- Inicio ---------- */
-function inicio(){
+function inicioWeb(){
   cabecera();
   const tiles = [];
   const tile = (id, ic, color, t, sub) => tiles.push(`<button class="tile" data-ir="${id}"><span class="ic" style="background:${color}">${icono(ic)}</span><b>${t}</b>${sub ? `<small>${sub}</small>` : ''}</button>`);
@@ -1907,6 +1940,72 @@ function pintarBandaDemo(){
     location.reload();
   };
 }
+
+/* ===================== ASPECTO DE LA APP ANDROID =====================
+   Misma pantalla principal que la app del celular: saludo, botón grande de
+   turno, acciones rápidas de colores y módulos en tarjetas. */
+const MI = (n, t = 24) => `<span class="material-icons" style="font-size:${t}px">${n}</span>`;
+function cabecera(){
+  $('#titulo').textContent = 'OSIRIS';
+  $('#subt').textContent = G.ed + (G.link && G.link.bloque ? ' · ' + G.link.bloque : '');
+}
+function inicio(){
+  cabecera();
+  const ahora = new Date(), h = ahora.getHours();
+  const saludo = h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches';
+  const nombre = G.turno ? String(G.turno.nombre || '').split(' ')[0] : '';
+  const fechaTx = ahora.toLocaleDateString('es', {weekday:'long'}) + ' ' + ahora.toLocaleDateString('es', {day:'2-digit', month:'2-digit', year:'numeric'}) + ' · ' + hm(ahora);
+  const acc = [];
+  const a = (k, ic, t, col) => acc.push(`<button class="flA" data-fl="${k}" style="background:${col}">${MI(ic, 32)}<b>${t}</b></button>`);
+  if(modOn('visitas')) a('visita', 'badge', 'Visita', '#0A335D');
+  if(modOn('incidentes')) a('incidente', 'warning_amber', 'Incidente', '#C62828');
+  if(modOn('hospedajes')) a('hospedaje', 'hotel', 'Hospedaje', '#00838F');
+  if(modOn('encomiendas')) a('encomienda', 'inventory_2', 'Encomienda', '#EF6C00');
+  if(modOn('rondas')) a('ronda', 'directions_walk', 'Ronda', '#6A1B9A');
+  if(acc.length % 2) acc[acc.length - 1] = acc[acc.length - 1].replace('class="flA"', 'class="flA ancho"');
+  const mods = [];
+  const m = (k, ic, t, col) => mods.push(`<button class="flM" data-fl="${k}"><span class="ico" style="background:linear-gradient(135deg,${col},${col}cc)">${MI(ic, 26)}</span><b>${t}</b></button>`);
+  if(modOn('visitas')) m('m_visitas', 'manage_search', 'Visitas', '#00897B');
+  if(modOn('visitas_recu')) m('m_recu', 'repeat', 'Recurrentes', '#00695C');
+  if(modOn('rondas')) m('m_rondas', 'history', 'Rondas', '#512DA8');
+  if(modOn('propietarios')) m('m_prop', 'people', 'Propietarios', '#1565C0');
+  if(modOn('vehiculos')) m('m_veh', 'directions_car', 'Vehículos', '#283593');
+  if(modOn('encomiendas')) m('m_enc', 'inventory_2', 'Encomiendas', '#EF6C00');
+  if(modOn('hospedajes')) m('m_hosp', 'hotel', 'Hospedajes', '#00838F');
+  m('m_sol', 'request_page', 'Solicitudes', '#6D4C41');
+  m('m_hist', 'event_note', 'Historial', '#455A64');
+  m('m_cont', 'contact_phone', 'Contactos', '#00838F');
+  $('#main').innerHTML = `
+    <div class="flSaludo">
+      <div class="g">${esc(nombre ? saludo + ', ' + nombre : 'Bienvenido')}</div>
+      <div class="e">${esc(G.turno ? 'Guardia  ·  ' + G.ed : G.ed)}</div>
+      <div class="f">${MI('access_time', 16)}<span>${esc(fechaTx)}</span></div>
+      ${G.turno ? `<div class="chip">${MI('check_circle', 14)} Turno activo</div>` : ''}
+    </div>
+    <button class="flTurno ${G.turno ? 'fin' : ''}" data-fl="turno">${MI(G.turno ? 'logout' : 'play_arrow', 26)}${G.turno ? 'FINALIZAR TURNO' : 'INICIAR TURNO'}</button>
+    <div class="flSec">Acciones rápidas</div>
+    <div class="flAcc">${acc.join('')}</div>
+    <div class="flSec">Módulos</div>
+    <div class="flMods">${mods.join('')}</div>`;
+}
+function primeroTurno(){
+  bloqueo(`${MI('warning_amber', 40).replace('style="', 'style="color:#C62828;')}<h2 style="margin:6px 0">Primero inicia tu turno</h2>
+    <p style="color:var(--mute);margin-top:0">No puedes registrar nada sin iniciar turno. Inicia tu turno para continuar.</p>
+    <div style="display:flex;gap:10px;justify-content:flex-end"><button class="btn" id="ptNo" style="background:none;color:#0A335D">Cancelar</button><button class="btn prim" id="ptSi" style="width:auto;padding:0 20px">Iniciar turno</button></div>`);
+  $('#ptNo').onclick = () => { $('#lock').hidden = true; };
+  $('#ptSi').onclick = () => { $('#lock').hidden = true; ir(pTurno); };
+}
+$('#main').addEventListener('click', e => {
+  const b = e.target.closest('[data-fl]'); if(!b) return;
+  const k = b.dataset.fl;
+  const R = {turno: [pTurno], visita: [pVisitas, 'nueva', 1], incidente: [pIncidente, null, 1], hospedaje: [pHospedajes, 'nuevo', 1],
+    encomienda: [pEncomiendas, 'nueva', 1], ronda: [pRonda, null, 1], m_visitas: [pVisitas, 'dentro', 1], m_recu: [pRecurrentes, null, 1],
+    m_rondas: [pHistorial, 'rondas'], m_prop: [pConsultas, 'propietarios'], m_veh: [pConsultas, 'vehiculos'], m_enc: [pEncomiendas, 'pend', 1],
+    m_hosp: [pHospedajes, 'activos', 1], m_sol: [pSolicitudes, null, 1], m_hist: [pHistorial], m_cont: [pConsultas, 'contactos']};
+  const r = R[k]; if(!r) return;
+  if(r[2] && !G.turno) return primeroTurno();
+  r[1] ? ir(r[0], r[1]) : ir(r[0]);
+});
 
 /* ---------- Arranque ---------- */
 (async function(){
