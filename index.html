@@ -1168,6 +1168,21 @@ const DOCS = {
     return this.pubPublicada;
   },
 };
+/* Sobre OSB1 con la llave PÚBLICA (igual que la app): no necesita la privada */
+DOCS.cifrar = async function(pub, datos, mime){
+  const k = await crypto.subtle.importKey('jwk', {kty:'RSA', n:pub.n, e:pub.e, alg:'RSA-OAEP-256', ext:true}, {name:'RSA-OAEP', hash:'SHA-256'}, false, ['encrypt']);
+  const aes = crypto.getRandomValues(new Uint8Array(32)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const m = new TextEncoder().encode(mime);
+  const plano = new Uint8Array(1 + m.length + datos.length); plano[0] = m.length; plano.set(m, 1); plano.set(datos, 1 + m.length);
+  const ak = await crypto.subtle.importKey('raw', aes, 'AES-GCM', false, ['encrypt']);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv}, ak, plano));
+  const wk = new Uint8Array(await crypto.subtle.encrypt({name:'RSA-OAEP'}, k, aes));
+  const kid = new TextEncoder().encode(pub.kid);
+  const out = new Uint8Array(4 + 1 + kid.length + 2 + wk.length + 12 + ct.length); let o = 0;
+  out.set([79, 83, 66, 49], o); o += 4; out[o++] = kid.length; out.set(kid, o); o += kid.length;
+  out[o++] = wk.length >> 8; out[o++] = wk.length & 255; out.set(wk, o); o += wk.length; out.set(iv, o); o += 12; out.set(ct, o);
+  return out;
+};
 const docsDe = d => Array.isArray(d.docs) ? d.docs.filter(x => x && typeof x.p === 'string') : [];
 const DOC_ETI = {anverso:'Carnet anverso', reverso:'Carnet reverso', documento:'Documento', carnet:'Carnet'};
 function descargarJson(obj, nombre){
@@ -4678,7 +4693,7 @@ async function pintarCarpeta(){
   let meses = [];
   try{ meses = await CARPETA.meses(); }catch(e){ box.innerHTML = `<div class="msg bad">No se pudo leer la carpeta (${esc(e.message)}).</div>`; return; }
   box.innerHTML = `<div style="font-size:13px;margin-bottom:8px">${icono('archivo', 14)} Carpeta: <b>${esc(h.name)}</b> · los respaldos nuevos se guardan aquí solos</div>
-    ${meses.length ? `<div class="lista">${meses.map(([mes, l]) => `<div class="it" data-c="ver" data-mes="${esc(mes)}"><div class="t"><b>${esc(rspMesNombre(mes))}</b><small>${l.length} archivo${l.length === 1 ? '' : 's'} · tocar para ver registros, fotos e informes</small></div><span class="ichev0">${icono('atras', 16)}</span></div>`).join('')}</div>`
+    ${meses.length ? `<div class="lista">${meses.map(([mes, l]) => `<div class="it" data-c="ver" data-mes="${esc(mes)}"><div class="t"><b>${esc(rspMesNombre(mes))}</b><small>${l.length} archivo${l.length === 1 ? '' : 's'} · tocar para ver registros, fotos e informes</small></div><button class="btn" data-c="proteger" data-mes="${esc(mes)}" title="Cifrar los carnets y CI de este respaldo">${icono('candado', 14)} Proteger</button></div>`).join('')}</div><div id="protMsg"></div>`
       : '<div class="empty" style="padding:10px">Todavía no hay respaldos en esta carpeta.</div>'}
     <div class="acts" style="margin-top:8px"><button class="btn" data-c="elegir">Cambiar carpeta</button><button class="btn" data-c="quitar">Desvincular</button></div>`;
 }
@@ -4688,6 +4703,10 @@ async function carpetaClick(b){
     if(a === 'elegir'){ await CARPETA.elegir(); return pintarCarpeta(); }
     if(a === 'permiso'){ await CARPETA.permiso(true); return pintarCarpeta(); }
     if(a === 'quitar'){ if(confirm('¿Desvincular la carpeta? Los archivos de la carpeta NO se borran.')){ await CARPETA.guardar(null); pintarCarpeta(); } return; }
+    if(a === 'proteger'){
+      if(await CARPETA.permiso(true) !== 'granted') return pintarCarpeta();
+      return protegerRespaldo(b.dataset.mes, b);
+    }
     if(a === 'ver'){
       if(await CARPETA.permiso(true) !== 'granted') return pintarCarpeta();
       const l = (await CARPETA.meses()).find(x => x[0] === b.dataset.mes); if(!l) return;
@@ -4696,6 +4715,93 @@ async function carpetaClick(b){
       const bus = $('#rspBus'); if(bus) bus.scrollIntoView({behavior: 'smooth', block: 'start'});
     }
   }catch(e){ if(e && e.name === 'AbortError') return; const box = $('#carpBox'); if(box) box.insertAdjacentHTML('afterbegin', `<div class="msg bad">${esc(e.message || e)}</div>`); }
+}
+/* Proteger un respaldo YA descargado (carpeta vinculada): sus carnets pasan a
+   sobres cifrados y los CI se cifran; Excel e informes se rehacen sin CI.
+   El archivo se reemplaza recién cuando la copia protegida está verificada. */
+async function protegerRespaldo(mes, btn){
+  const out = $('#protMsg'), paso = t => { if(out) out.innerHTML = `<div class="msg">${esc(t)}</div>`; };
+  btn.disabled = true;
+  const claroAntes = DOCS.claro;
+  try{
+    DOCS.pubPublicada = null;
+    const pub = await DOCS.publicada();
+    if(!pub || !pub.n) throw new Error('primero crea tu llave (Ajustes → Documentos protegidos) y que esté publicada');
+    paso('Leyendo el respaldo…');
+    const JSZip = await cargarJSZip(), X = await cargarXLSX();
+    const l = ((await CARPETA.meses()).find(x => x[0] === mes) || [null, []])[1].sort((a, b) => a.parte - b.parte);
+    const partes = []; for(const f of l) partes.push({n: f.n, z: await JSZip.loadAsync(await f.x.getFile())});
+    const con = partes.find(p => Object.keys(p.z.files).some(n => /(^|\/)respaldo\.json$/.test(n)));
+    if(!con) throw new Error('falta la parte 1 de ' + rspMesNombre(mes));
+    const jf = Object.keys(con.z.files).find(n => /(^|\/)respaldo\.json$/.test(n)), base = jf.replace(/respaldo\.json$/, '');
+    const datos = JSON.parse(await con.z.file(jf).async('string'));
+    const buscar = n => { for(const p of partes){ const f = p.z.file(n); if(f) return {p, f}; } return null; };
+    const TIPOS = new Set(['Visita', 'Salida de visita', 'Hospedaje', 'Salida de hospedaje', 'Retiro de encomienda']);
+    const etq = /_(anverso|reverso|documento|carnet|tarjeta|repartidor)\.(jpe?g|webp|png)$/i;
+    let fotos = 0, cis = 0, k = 0;
+    for(const ev of datos.eventos){
+      if(!TIPOS.has(ev.tipo)) continue;
+      k++; if(k % 25 === 0) paso(`Protegiendo… ${k} registros`);
+      for(let i = 0; i < ev.fotos.length; i++){
+        const f = ev.fotos[i]; if(/\.osb$/i.test(f)) continue;
+        const m = etq.exec(f);
+        const esDoc = m ? /anverso|reverso|documento|carnet/i.test(m[1]) : (ev.tipo === 'Visita' || ev.tipo === 'Hospedaje');
+        if(!esDoc) continue;
+        const r = buscar(base + f); if(!r) continue;
+        const datosF = await r.f.async('uint8array');
+        const mime = /\.webp$/i.test(f) ? 'image/webp' : (/\.png$/i.test(f) ? 'image/png' : 'image/jpeg');
+        r.p.z.file(base + f + '.osb', await DOCS.cifrar(pub, datosF, mime));
+        r.p.z.remove(base + f); r.p.cambio = true;
+        ev.fotos[i] = f + '.osb'; fotos++;
+      }
+      const d = ev.detalle || {};
+      const campos = {}; for(const c of ['ci', 'documento']) if(String(d[c] || '').trim()) campos[c] = String(d[c]).trim();
+      if(Object.keys(campos).length){
+        d.cifrado = btoa(String.fromCharCode(...await DOCS.cifrar(pub, new TextEncoder().encode(JSON.stringify(campos)), 'application/json')));
+        d.cifrado_campos = Object.keys(campos); d.cifrado_kid = pub.kid;
+        for(const c of Object.keys(campos)) delete d[c];
+        ev.detalle = d; cis++;
+      }
+    }
+    if(!fotos && !cis){ out.innerHTML = `<div class="msg ok">${esc(rspMesNombre(mes))} ya estaba protegido.</div>`; return; }
+    paso('Rehaciendo las planillas de Excel sin CI…');
+    con.z.file(jf, JSON.stringify(datos)); con.cambio = true;
+    const grupos = new Map();
+    for(const ev of datos.eventos){ const c = rspSeguro(ev.edificio) + '/' + (RSP_CARPETA[ev.tipo] || 'Otros'); if(!grupos.has(c)) grupos.set(c, []); grupos.get(c).push(ev); }
+    for(const p of partes) for(const n of Object.keys(p.z.files)) if(/\/registros\.(csv|xlsx)$/i.test(n)){ p.z.remove(n); p.cambio = true; }
+    for(const [clave, lista] of grupos){
+      const campos = [...new Set(lista.flatMap(x => camposVisibles(x.detalle).map(([kk]) => kk)))];
+      const cab = ['Fecha', 'Hora', 'Tipo', 'Guardia', ...campos.map(kk => ETIQUETAS[kk] || (kk.charAt(0).toUpperCase() + kk.slice(1).replace(/_/g, ' '))), 'Firma', 'Fotos'];
+      const filas = lista.map(x => { const t = new Date(x.hora); return [fDia(t), fHora(t), x.tipo, x.guardia || '', ...campos.map(kk => valorTxt(x.detalle[kk])), x.detalle.firma ? 'Firmó' : '', x.fotos.map(f => f.split('/').pop()).join('\n')]; });
+      const ws = X.utils.aoa_to_sheet([cab, ...filas]);
+      ws['!cols'] = cab.map((c, i) => ({wch: Math.min(i === cab.length - 1 ? 60 : 40, Math.max(c.length + 2, ...filas.slice(0, 300).map(f => String(f[i] || '').split('\n')[0].length + 2)))}));
+      ws['!autofilter'] = {ref: X.utils.encode_range({s:{r:0, c:0}, e:{r:filas.length, c:cab.length - 1}})};
+      const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, rspSeguro(clave.split('/').pop()).slice(0, 31) || 'Registros');
+      con.z.file(base + clave + '/registros.xlsx', X.write(wb, {type:'array', bookType:'xlsx'}));
+    }
+    /* informes PDF: se rehacen sin CI (con la llave cerrada para el PDF) */
+    const [yy, mm] = mes.split('-').map(Number), eds = [...new Set(datos.eventos.map(e => e.edificio).filter(Boolean))];
+    DOCS.claro = new Map(); DOCS.claro.get = () => undefined;
+    for(const p of partes) for(const n of Object.keys(p.z.files)) if(/\.pdf$/i.test(n) && /\/Informe /.test(n)){
+      const ed = eds.find(e => n.startsWith(base + rspSeguro(e) + '/')); if(!ed) continue;
+      paso(`Rehaciendo el informe de ${ed}…`);
+      try{ const r = await generarInforme({ed, mes: {y: yy, m: mm - 1}, completo: true, silencioso: true}); if(r){ p.z.remove(n); p.z.file(n, r.blob, {binary: true}); p.cambio = true; } }
+      catch(_){ p.z.remove(n); p.cambio = true; }   /* sin poder rehacerlo, el informe con CI no se deja */
+    }
+    DOCS.claro = claroAntes;
+    /* escribir y verificar cada parte cambiada (la de los registros, al final) */
+    for(const p of [...partes.filter(x => x !== con), con]){
+      if(!p.cambio) continue;
+      paso(`Guardando ${p.n}…`);
+      const blob = await p.z.generateAsync({type: 'blob', compression: 'STORE'});
+      const prueba = await JSZip.loadAsync(blob);
+      const quedan = Object.keys(prueba.files).filter(n => /_(anverso|reverso|documento|carnet)\.(jpe?g|webp|png)$/i.test(n));
+      if(quedan.length) throw new Error('verificación falló en ' + p.n);
+      await CARPETA.escribir(p.n, blob);
+    }
+    out.innerHTML = `<div class="msg ok">${esc(rspMesNombre(mes))} protegido: ${fotos} fotos de carnet cifradas y ${cis} CI cifrados. Si tenías una copia de este mes en Drive, reemplázala por la de esta carpeta.</div>`;
+  }catch(e){ DOCS.claro = claroAntes; if(out) out.innerHTML = `<div class="msg bad">No se pudo proteger (${esc(e.message || e)}). El archivo original no se tocó.</div>`; }
+  finally{ btn.disabled = false; }
 }
 function rspAbrirHtml(){
   return `${carpetaHtml()}<div class="h2">Buscar en un respaldo</div>
