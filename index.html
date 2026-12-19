@@ -4624,8 +4624,81 @@ async function pintarRespaldo(){
     ${rspAbrirHtml()}`;
   rspEventos();
 }
+/* ===== Carpeta de respaldos en la computadora (Chrome / Edge) =====
+   Se vincula UNA carpeta (ej. C:\\OSIRIS DATA BASE): los respaldos se guardan
+   ahí solos y el monitor los lee de ahí para ver los meses ya liberados. */
+const CARPETA = {
+  h: null,
+  posible(){ return 'showDirectoryPicker' in window; },
+  db(){ return new Promise((ok, mal) => { const r = indexedDB.open('osiris_carpeta', 1); r.onupgradeneeded = () => r.result.createObjectStore('h'); r.onsuccess = () => ok(r.result); r.onerror = () => mal(r.error); }); },
+  async cargar(){
+    if(this.h) return this.h;
+    try{ const d = await this.db(); this.h = await new Promise(ok => { const q = d.transaction('h').objectStore('h').get('dir'); q.onsuccess = () => ok(q.result || null); q.onerror = () => ok(null); }); }catch(_){}
+    return this.h;
+  },
+  async guardar(h){ const d = await this.db(); await new Promise((ok, mal) => { const t = d.transaction('h', 'readwrite'); h ? t.objectStore('h').put(h, 'dir') : t.objectStore('h').delete('dir'); t.oncomplete = ok; t.onerror = () => mal(t.error); }); this.h = h; },
+  async elegir(){ const h = await showDirectoryPicker({id: 'osiris-respaldos', mode: 'readwrite', startIn: 'documents'}); await this.guardar(h); return h; },
+  async permiso(pedir){
+    const h = await this.cargar(); if(!h) return 'sin';
+    let p = 'prompt'; try{ p = await h.queryPermission({mode: 'readwrite'}); if(p !== 'granted' && pedir) p = await h.requestPermission({mode: 'readwrite'}); }catch(_){}
+    return p;
+  },
+  async escribir(nombre, blob){ const fh = await this.h.getFileHandle(nombre, {create: true}); const w = await fh.createWritable(); await w.write(blob); await w.close(); },
+  /* respaldos que hay en la carpeta, agrupados por mes */
+  async meses(){
+    const m = new Map();
+    for await (const [n, x] of this.h.entries()){
+      const r = /^Osiris_(\d{4}-\d{2})(?:_parte(\d+))?\.zip$/i.exec(n);
+      if(x.kind !== 'file' || !r) continue;
+      if(!m.has(r[1])) m.set(r[1], []);
+      m.get(r[1]).push({n, x, parte: +(r[2] || 1)});
+    }
+    return [...m.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  },
+};
+function carpetaHtml(){
+  if(!CARPETA.posible()) return `<div class="h2">Carpeta en tu computadora</div><div class="card" style="font-size:13px;color:var(--mute)">Para guardar los respaldos solos en una carpeta (ej. C:\\OSIRIS DATA BASE) y verlos desde ahí, abre el monitor en la computadora con Chrome o Edge.</div>`;
+  return `<div class="h2">Carpeta en tu computadora</div><div class="card" id="carpBox"><div class="carga" role="status" aria-label="Cargando"></div></div>`;
+}
+async function pintarCarpeta(){
+  const box = $('#carpBox'); if(!box) return;
+  const h = await CARPETA.cargar();
+  if(!h){
+    box.innerHTML = `<div style="font-size:13px;color:var(--mute);margin-bottom:8px">Vincula una carpeta (por ejemplo <b>C:\\OSIRIS DATA BASE</b>): cada respaldo se guarda ahí solo, y desde aquí ves los meses guardados aunque ya se hayan liberado de la nube.</div>
+      <button class="btn prim" data-c="elegir" style="width:100%">Vincular carpeta</button>`;
+    return;
+  }
+  const p = await CARPETA.permiso(false);
+  if(p !== 'granted'){
+    box.innerHTML = `<div style="font-size:13px;margin-bottom:8px">Carpeta vinculada: <b>${esc(h.name)}</b></div>
+      <button class="btn prim" data-c="permiso" style="width:100%">Permitir acceso a la carpeta</button>
+      <div class="acts" style="margin-top:8px"><button class="btn" data-c="elegir">Cambiar carpeta</button><button class="btn" data-c="quitar">Desvincular</button></div>`;
+    return;
+  }
+  let meses = [];
+  try{ meses = await CARPETA.meses(); }catch(e){ box.innerHTML = `<div class="msg bad">No se pudo leer la carpeta (${esc(e.message)}).</div>`; return; }
+  box.innerHTML = `<div style="font-size:13px;margin-bottom:8px">${icono('archivo', 14)} Carpeta: <b>${esc(h.name)}</b> · los respaldos nuevos se guardan aquí solos</div>
+    ${meses.length ? `<div class="lista">${meses.map(([mes, l]) => `<div class="it" data-c="ver" data-mes="${esc(mes)}"><div class="t"><b>${esc(rspMesNombre(mes))}</b><small>${l.length} archivo${l.length === 1 ? '' : 's'} · tocar para ver registros, fotos e informes</small></div><span class="ichev0">${icono('atras', 16)}</span></div>`).join('')}</div>`
+      : '<div class="empty" style="padding:10px">Todavía no hay respaldos en esta carpeta.</div>'}
+    <div class="acts" style="margin-top:8px"><button class="btn" data-c="elegir">Cambiar carpeta</button><button class="btn" data-c="quitar">Desvincular</button></div>`;
+}
+async function carpetaClick(b){
+  const a = b.dataset.c;
+  try{
+    if(a === 'elegir'){ await CARPETA.elegir(); return pintarCarpeta(); }
+    if(a === 'permiso'){ await CARPETA.permiso(true); return pintarCarpeta(); }
+    if(a === 'quitar'){ if(confirm('¿Desvincular la carpeta? Los archivos de la carpeta NO se borran.')){ await CARPETA.guardar(null); pintarCarpeta(); } return; }
+    if(a === 'ver'){
+      if(await CARPETA.permiso(true) !== 'granted') return pintarCarpeta();
+      const l = (await CARPETA.meses()).find(x => x[0] === b.dataset.mes); if(!l) return;
+      const files = []; for(const f of l[1].sort((x, y) => x.parte - y.parte)) files.push(await f.x.getFile());
+      await rspAbrirZip(files);
+      const bus = $('#rspBus'); if(bus) bus.scrollIntoView({behavior: 'smooth', block: 'start'});
+    }
+  }catch(e){ if(e && e.name === 'AbortError') return; const box = $('#carpBox'); if(box) box.insertAdjacentHTML('afterbegin', `<div class="msg bad">${esc(e.message || e)}</div>`); }
+}
 function rspAbrirHtml(){
-  return `<div class="h2">Buscar en un respaldo</div>
+  return `${carpetaHtml()}<div class="h2">Buscar en un respaldo</div>
     <div class="card"><div style="font-size:13px;color:var(--mute);margin-bottom:8px">Abre el respaldo de un mes (desde Drive o el celular) para ver todos sus registros, fotos e informes, aunque ya se haya liberado de la nube. Si vino en partes, elige <b>todas las partes juntas</b>.</div>
       <label class="btn prim" style="display:flex;align-items:center;justify-content:center">Abrir respaldo (.zip)<input type="file" id="rspFile" accept=".zip,application/zip" multiple hidden></label>
       <div id="rspBus"></div></div>`;
@@ -4633,12 +4706,14 @@ function rspAbrirHtml(){
 function rspEventos(){
   const box = $('#rspBox');
   box.onclick = async ev => {
+    const c = ev.target.closest('[data-c]'); if(c) return carpetaClick(c);
     const b = ev.target.closest('[data-a]'); if(!b) return;
     const mes = b.closest('[data-mes]') && b.closest('[data-mes]').dataset.mes;
     if(b.dataset.a === 'zip') return rspDescargar(mes, b);
     if(b.dataset.a === 'liberar') return rspLiberar(mes, b);
     if(b.dataset.a === 'ver') return rspVerItem(+b.dataset.i);
   };
+  pintarCarpeta();
   const f = $('#rspFile'); if(f) f.onchange = () => f.files.length && rspAbrirZip([...f.files]);
 }
 async function cargarJSZip(){
@@ -4653,6 +4728,9 @@ const csvCelda = v => { const s = v == null ? '' : (typeof v === 'object' ? JSON
 /* ZIP del mes: Osiris_AAAA-MM / Edificio / Carpeta / registros.csv + fotos con nombre */
 async function rspDescargar(mes, btn){
   const msg = $('#rspMsg'), paso = t => msg.innerHTML = `<div class="msg">${esc(t)}</div>`;
+  /* carpeta vinculada en la computadora: el respaldo se guarda ahí directo */
+  let enCarpeta = false;
+  try{ enCarpeta = CARPETA.posible() && !!(await CARPETA.cargar()) && await CARPETA.permiso(true) === 'granted'; }catch(_){}
   btn.disabled = true;
   try{
     paso('Preparando…');
@@ -4744,6 +4822,9 @@ async function rspDescargar(mes, btn){
             ${final ? '' : '<div style="font-size:13px;margin-top:6px">Después de guardarla sigue con la parte siguiente.</div>'}</div>`;
           $('#rspGuardar').onclick = () => { bajar(); setTimeout(ok, 1500); };
         });
+      } else if(enCarpeta){
+        try{ paso(`Guardando ${nombre} en la carpeta ${CARPETA.h.name}…`); await CARPETA.escribir(nombre, blob); }
+        catch(_){ bajar(); }   /* si la carpeta falla, se descarga normal */
       } else bajar();
       setTimeout(() => URL.revokeObjectURL(url), 120000);
       partesGuardadas.push(nombre);
@@ -4766,7 +4847,7 @@ async function rspDescargar(mes, btn){
     const marca = nuevoEvento('Config', MON, 'Supervisión', {clase: 'respaldo', mes, fotos: nFotos, bytes, registros: delMes.length, fallidas, partes: partesGuardadas.length});
     const marcar = async () => { for(let i = 0; i < 4; i++){ try{ await apiEscribir('POST', 'eventos', marca); return true; }catch(_){ await new Promise(r => setTimeout(r, 2500 * (i + 1))); } } return false; };
     const listo = `Respaldo de ${esc(rspMesNombre(mes))}: ${delMes.length} registros, ${nFotos} fotos (${rspMb(bytes)})${partesGuardadas.length > 1 ? ' en ' + partesGuardadas.length + ' partes' : ''}${fallidas ? `, ${fallidas} fotos no se pudieron bajar` : ''}${informesMal.length ? `. Sin informe PDF: ${esc(informesMal.join(', '))}` : `, ${edsMes.length} informe${edsMes.length === 1 ? '' : 's'} PDF`}. Súbelo a tu Drive.`;
-    if(await marcar()){ msg.innerHTML = `<div class="msg ok">${listo}</div>`; pintarRespaldo(); }
+    if(await marcar()){ msg.innerHTML = `<div class="msg ok">${listo}${enCarpeta ? ` Guardado en la carpeta <b>${esc(CARPETA.h.name)}</b>.` : ''}</div>`; pintarRespaldo(); }
     else {
       msg.innerHTML = `<div class="msg bad">${listo}<br>No se pudo marcar como respaldado (sin conexión). <button class="btn" id="rspMarcar">Marcar ahora</button></div>`;
       $('#rspMarcar').onclick = async () => { if(await marcar()){ msg.innerHTML = `<div class="msg ok">${listo}</div>`; pintarRespaldo(); } };
