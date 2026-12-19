@@ -796,12 +796,12 @@ const SECCIONES = [
   {k:'presencia',t:'Presencia',   tipos:['Presencia']},
   {k:'noved',    t:'Novedades',   tipos:['Incidente','Advertencia','Guardia sin uniforme']},
   {k:'visitas',  t:'Visitas',     tipos:['Visita','Salida de visita']},
-  {k:'encom',    t:'Encomiendas', tipos:['Encomienda','Entrega de encomienda']},
+  {k:'encom',    t:'Encomiendas', tipos:['Encomienda','Entrega de encomienda','Encargo en recepción','Retiro de encomienda']},
   {k:'hosp',     t:'Hospedajes',  tipos:['Hospedaje','Salida de hospedaje']},
 ];
 const OPERATIVOS = ['Ingreso de turno','Salida de turno','Doblar turno','Visita','Ronda','Incidente',
   'Encomienda','Hospedaje','Advertencia','Guardia sin uniforme',
-  'Salida de visita','Entrega de encomienda','Salida de hospedaje','Presencia'];
+  'Salida de visita','Entrega de encomienda','Salida de hospedaje','Presencia','Encargo en recepción','Retiro de encomienda'];
 /* Íconos (mismo trazo y tamaño en toda la página) */
 const ICONOS = {
   archivo:'<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
@@ -856,6 +856,8 @@ const ESTILO = {
   'Hospedaje':            {c:'#0d9488',       i:'cama', t:'Hospedaje'},
   'Salida de visita':     {c:'#64748b',       i:'salida', t:'Salida de visita'},
   'Entrega de encomienda':{c:'#a16207',       i:'check', t:'Encomienda entregada'},
+  'Encargo en recepción': {c:'#00838f',       i:'paquete', t:'Paquete dejado por residente'},
+  'Retiro de encomienda': {c:'#00838f',       i:'check', t:'Paquete retirado por delivery'},
   'Salida de hospedaje':  {c:'#0d9488',       i:'salida', t:'Salida de hospedaje'},
   'Solicitud':            {c:'#6d4c41',       i:'informe', t:'Solicitud (adelanto / día libre)'},
   'Presencia':            {c:'#7c3aed',       i:'reloj', t:'Control de presencia'},
@@ -863,7 +865,8 @@ const ESTILO = {
 /* Campos internos que no se muestran */
 const OCULTOS = new Set(['firma','fotos_tipo','fotos_gps','ruta','ruta_inicio','recorrido_m','uid','ts','guard_ci','guard_id','guard_uuid','turno_ref','device_id','foto_url','fotos_url',
   'foto','foto_local','fotos_local','building_id','unit_id','id','edificio','guardia','eliminado','version','app','ref','cargo','relevos','sid',
-  'pid','noche','programada','abierta','respondida','demora_s','max_min','foto_sha256','_sint','estado_p']);
+  'pid','noche','programada','abierta','respondida','demora_s','max_min','foto_sha256','_sint','estado_p',
+  'cifrado','cifrado_campos','cifrado_kid','docs']);
 const ETIQUETAS = {
   fotos_en:'Fotos guardadas en', fotos:'Fotos tomadas',
   bloque:'Bloque', torre:'Torre', observaciones:'Observaciones', ubicacion:'Ubicación', nivel:'Nivel',
@@ -872,7 +875,7 @@ const ETIQUETAS = {
   descripcion:'Descripción', punto:'Punto', turno:'Turno', personas:'Personas',
   desde:'Desde', hasta:'Hasta', noches:'Noches', estado:'Estado', recibe:'Recibe', entregado:'Entregado',
   telefono:'Teléfono', autoriza:'Autoriza', salida:'Salida', ingreso:'Ingreso', lat:'Latitud', lng:'Longitud',
-  tarjeta:'Tarjeta N°', tarjeta_devuelta:'Devolvió la tarjeta', huesped:'Huésped', documento:'Documento',
+  tarjeta:'Tarjeta N°', tarjeta_devuelta:'Devolvió la tarjeta', deja:'Lo deja', recoge:'Lo recoge', huesped:'Huésped', documento:'Documento',
   plataforma:'Plataforma', huespedes:'Huéspedes', lugar:'Lugar', puntos:'Puntos de control', fotos:'Fotos',
   dias:'Días', cantidad:'Personas', mensaje:'Mensaje',
 };
@@ -993,11 +996,202 @@ function fecha(v){
   if(/T\d{2}:\d{2}/.test(s) && !/(Z|[+-]\d{2}:\d{2})$/i.test(s)) s += 'Z'; // sin zona = UTC
   return new Date(s);
 }
-function detalleDe(e){
+function detalleCrudo(e){
   let d = e.detalle;
   if(typeof d === 'string'){ try{ d = JSON.parse(d); }catch(_){ d = {texto:d}; } }
   return d && typeof d === 'object' ? d : {};
 }
+/* Detalle para MOSTRAR: los campos protegidos (CI / documento de terceros) se
+   ven solo con la llave abierta; si no, "protegido". */
+function detalleDe(e){
+  const d = detalleCrudo(e);
+  if(!d.cifrado) return d;
+  const c = DOCS.claro.get(d.cifrado), x = {...d};
+  for(const k of (Array.isArray(d.cifrado_campos) ? d.cifrado_campos : ['ci']))
+    x[k] = c && c[k] != null ? c[k] : (c === null ? '(protegido: otra llave)' : '(protegido)');
+  return x;
+}
+/* =====================================================================
+   DOCUMENTOS PROTEGIDOS (carnets y CI de terceros)
+   La app cifra cada carnet EN EL CELULAR con la llave PÚBLICA del dueño
+   (sobre OSB1: AES-256-GCM por foto + RSA-OAEP-SHA256). En la nube solo
+   queda el sobre: ni la base de datos ni el almacenamiento lo pueden abrir.
+   Se abre aquí con la llave PRIVADA: un archivo en la computadora del dueño,
+   protegido con su contraseña. La llave abierta vive SOLO en esta pestaña
+   (se borra al cerrarla o recargar). Nada de esto se envía a ningún lado.
+   ===================================================================== */
+const DOCS = {
+  priv: null, kid: null, pubPublicada: null,
+  claro: new Map(),     /* sobre de texto (base64) → {ci, documento} */
+  imgs: new Map(),      /* ruta del sobre → {url, mime, blob} */
+  esperando: new Set(),
+  abierta(){ return !!this.priv; },
+  b64u: {
+    enc: b => { const u = new Uint8Array(b); let s = ''; for(let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); },
+    dec: s => Uint8Array.from(atob(String(s).replace(/-/g,'+').replace(/_/g,'/') + '==='.slice((String(s).length + 3) % 4)), c => c.charCodeAt(0)),
+  },
+  async kidDe(n){ return [...new Uint8Array(await crypto.subtle.digest('SHA-256', this.b64u.dec(n)))].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 16); },
+  async derivar(pass, sal, iter){
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({name:'PBKDF2', hash:'SHA-256', salt:sal, iterations:iter}, base, {name:'AES-GCM', length:256}, false, ['encrypt', 'decrypt']);
+  },
+  /* Crea el par de llaves. Devuelve {archivo (JSON con la privada cifrada), pub} */
+  async crear(pass){
+    const kp = await crypto.subtle.generateKey({name:'RSA-OAEP', modulusLength:3072, publicExponent:new Uint8Array([1,0,1]), hash:'SHA-256'}, true, ['encrypt', 'decrypt']);
+    const jwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
+    const kid = await this.kidDe(jwk.n);
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', kp.privateKey));
+    const sal = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12)), iter = 600000;
+    const k = await this.derivar(pass, sal, iter);
+    const cif = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData:new TextEncoder().encode(kid)}, k, pkcs8));
+    pkcs8.fill(0);
+    const pub = {kid, n:jwk.n, e:jwk.e, alg:'RSA-OAEP-256'};
+    const archivo = {formato:'OSIRIS-LLAVE-DOCUMENTOS-1', creada:new Date().toISOString(), kid, pub,
+      kdf:{alg:'PBKDF2-SHA256', iter, sal:this.b64u.enc(sal)}, iv:this.b64u.enc(iv), llave:this.b64u.enc(cif),
+      aviso:'Llave PRIVADA de OSIRIS para abrir carnets. No la compartas ni la subas a internet. Sin este archivo y su contraseña los carnets no se pueden abrir.'};
+    return {archivo, pub, priv: kp.privateKey};
+  },
+  /* Abre el archivo de llave con la contraseña (queda solo en memoria) */
+  async abrir(txt, pass){
+    let a; try{ a = JSON.parse(txt); }catch(_){ throw new Error('El archivo no es una llave de OSIRIS'); }
+    if(!a || a.formato !== 'OSIRIS-LLAVE-DOCUMENTOS-1') throw new Error('El archivo no es una llave de OSIRIS');
+    const k = await this.derivar(pass, this.b64u.dec(a.kdf.sal), a.kdf.iter);
+    let pk;
+    try{ pk = new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM', iv:this.b64u.dec(a.iv), additionalData:new TextEncoder().encode(a.kid)}, k, this.b64u.dec(a.llave))); }
+    catch(_){ throw new Error('Contraseña incorrecta'); }
+    this.priv = await crypto.subtle.importKey('pkcs8', pk, {name:'RSA-OAEP', hash:'SHA-256'}, false, ['decrypt']);
+    pk.fill(0);
+    this.kid = a.kid;
+  },
+  cerrar(){
+    this.priv = null; this.kid = null; this.claro.clear();
+    for(const v of this.imgs.values()) try{ URL.revokeObjectURL(v.url); }catch(_){}
+    this.imgs.clear();
+  },
+  async sobreAbrir(buf){
+    const b = new Uint8Array(buf); let o = 4;
+    if(String.fromCharCode(...b.slice(0, 4)) !== 'OSB1') throw new Error('no es un documento protegido');
+    const kl = b[o++]; const kid = new TextDecoder().decode(b.slice(o, o + kl)); o += kl;
+    if(this.kid && kid !== this.kid) throw new Error('se protegió con otra llave (' + kid + ')');
+    const wl = (b[o] << 8) | b[o + 1]; o += 2; const wk = b.slice(o, o + wl); o += wl;
+    const iv = b.slice(o, o + 12); o += 12;
+    const aes = await crypto.subtle.decrypt({name:'RSA-OAEP'}, this.priv, wk);
+    const ak = await crypto.subtle.importKey('raw', aes, 'AES-GCM', false, ['decrypt']);
+    const p = new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM', iv}, ak, b.slice(o)));
+    const ml = p[0]; return {mime: new TextDecoder().decode(p.slice(1, 1 + ml)), datos: p.slice(1 + ml)};
+  },
+  /* Campos de texto (CI, documento) */
+  async texto(c){
+    if(!this.priv || !c) return null;
+    if(this.claro.has(c)) return this.claro.get(c);
+    try{ const r = await this.sobreAbrir(Uint8Array.from(atob(c), x => x.charCodeAt(0))); const v = JSON.parse(new TextDecoder().decode(r.datos)); this.claro.set(c, v); return v; }
+    catch(_){ this.claro.set(c, null); return null; }
+  },
+  /* Imagen de un carnet → {url, mime, blob} */
+  async imagen(ruta){
+    if(!this.priv) throw new Error('llave cerrada');
+    if(this.imgs.has(ruta)) return this.imgs.get(ruta);
+    const rel = ruta.split('/').map(enc).join('/');
+    let r = await fetch(SB_URL + '/storage/v1/object/public/' + rel, {cache:'no-store'});
+    if(!r.ok) r = await fetch(SB_URL + '/storage/v1/object/' + rel, {headers:{apikey:SB_KEY}, cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const x = await this.sobreAbrir(await r.arrayBuffer());
+    const blob = new Blob([x.datos], {type: x.mime}), v = {url: URL.createObjectURL(blob), mime: x.mime, blob};
+    this.imgs.set(ruta, v); return v;
+  },
+  /* Descifra los campos de una lista de eventos (para mostrarlos) */
+  async preparar(lista){
+    if(!this.priv) return 0; let n = 0;
+    for(const e of lista || []){ const d = detalleCrudo(e); if(d.cifrado && !this.claro.has(d.cifrado)){ await this.texto(d.cifrado); n++; } }
+    return n;
+  },
+  async publicada(){
+    if(this.pubPublicada !== null) return this.pubPublicada;
+    try{ const r = await fetch('llave_docs.json?t=' + Date.now(), {cache:'no-store'}); this.pubPublicada = r.ok ? await r.json() : false; }
+    catch(_){ this.pubPublicada = false; }
+    return this.pubPublicada;
+  },
+};
+const docsDe = d => Array.isArray(d.docs) ? d.docs.filter(x => x && typeof x.p === 'string') : [];
+const DOC_ETI = {anverso:'Carnet anverso', reverso:'Carnet reverso', documento:'Documento', carnet:'Carnet'};
+function descargarJson(obj, nombre){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 1)], {type:'application/json'}));
+  a.download = nombre; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+}
+/* Panel: crear / abrir / cerrar la llave */
+async function abrirLlaveDocs(despues){
+  $('#panel').innerHTML = `<button class="btn close" id="cerrar">Cerrar</button><h2>Documentos protegidos</h2>
+    <div class="sub">Carnets y CI de visitas, huéspedes y repartidores</div><div id="llvBox"><div class="carga" role="status" aria-label="Cargando"></div></div>`;
+  $('#sheet').classList.add('on');
+  const box = $('#llvBox'), pub = await DOCS.publicada();
+  const estado = DOCS.abierta()
+    ? `<div class="msg ok">${icono('candado', 16)} Llave abierta en esta pestaña (${esc(DOCS.kid)}). Al cerrar o recargar la página se vuelve a cerrar.</div>
+       <div class="acts" style="margin-top:8px"><button class="btn" id="llvCerrar">Cerrar llave ahora</button></div>`
+    : `<label class="field"><span>Archivo de tu llave</span><input type="file" id="llvArch" accept=".json,application/json"></label>
+       <label class="field"><span>Contraseña de la llave</span><input type="password" id="llvPass" autocomplete="current-password"></label>
+       <div id="llvMsg"></div><button class="btn prim" id="llvAbrir">Abrir documentos</button>`;
+  box.innerHTML = `${info('Los carnets se cifran en el celular del guardia antes de subir. En la nube solo queda un archivo ilegible: aunque alguien entre a la nube, no puede verlos. Solo se abren aquí, con <b>tu archivo de llave y tu contraseña</b>. Nada sale de tu computadora.', 'Cómo funciona')}
+    <div class="card" style="padding:14px">${pub ? `<div style="font-size:13px;color:var(--mute);margin-bottom:8px">Llave publicada para los celulares: <b>${esc(pub.kid)}</b></div>` : ''}${estado}</div>
+    <details class="info" ${pub ? '' : 'open'}><summary>${icono('mas1', 14)} ${pub ? 'Crear una llave nueva' : 'Crear tu llave (una sola vez)'}</summary><div>
+      <div class="msg">${pub ? '<b>Ya hay una llave publicada.</b> Crea otra solo si perdiste la anterior: los carnets viejos seguirán abriéndose únicamente con la llave anterior.' : 'Se crea en este navegador. Descargarás un archivo: guárdalo en tu computadora y en un pendrive. <b>Si pierdes el archivo o la contraseña, nadie podrá abrir esos carnets</b>, ni siquiera nosotros.'}</div>
+      <label class="field"><span>Contraseña nueva (mínimo 12 caracteres)</span><input type="password" id="llvN1" autocomplete="new-password"></label>
+      <label class="field"><span>Repetir contraseña</span><input type="password" id="llvN2" autocomplete="new-password"></label>
+      <div id="llvCMsg"></div><button class="btn prim" id="llvCrear">Crear y descargar mi llave</button>
+    </div></details>`;
+  const msg = (id, t, ok) => { const el = $(id); if(el) el.innerHTML = `<div class="msg ${ok ? 'ok' : 'bad'}">${t}</div>`; };
+  const b = $('#llvAbrir');
+  if(b) b.onclick = async () => {
+    const f = $('#llvArch').files[0], p = $('#llvPass').value;
+    if(!f || !p) return msg('#llvMsg', 'Elige el archivo y escribe la contraseña.');
+    b.disabled = true; msg('#llvMsg', 'Abriendo…', true);
+    try{
+      await DOCS.abrir(await f.text(), p); $('#llvPass').value = '';
+      await DOCS.preparar([...(st.datos || []), ...((BUS.res || []).map(x => x.e))]);
+      if(vistaActual === 'mov') pintarLista(); else if(vistaActual === 'bus') pintarBuscar();
+      if(typeof despues === 'function') return despues();
+      abrirLlaveDocs();
+    }catch(e){ b.disabled = false; msg('#llvMsg', esc(e.message)); }
+  };
+  const c = $('#llvCerrar'); if(c) c.onclick = () => { DOCS.cerrar(); if(vistaActual === 'mov') pintarLista(); abrirLlaveDocs(); };
+  $('#llvCrear').onclick = async () => {
+    const p1 = $('#llvN1').value, p2 = $('#llvN2').value;
+    if(p1.length < 12) return msg('#llvCMsg', 'La contraseña debe tener al menos 12 caracteres.');
+    if(p1 !== p2) return msg('#llvCMsg', 'Las contraseñas no coinciden.');
+    if(pub && !confirm('Ya hay una llave publicada. ¿Crear otra de todas formas?')) return;
+    const bt = $('#llvCrear'); bt.disabled = true; msg('#llvCMsg', 'Creando la llave…', true);
+    try{
+      const r = await DOCS.crear(p1);
+      $('#llvN1').value = ''; $('#llvN2').value = '';
+      descargarJson(r.archivo, 'OSIRIS_llave_documentos_' + r.pub.kid + '.json');
+      /* la llave PÚBLICA (no es secreta) queda registrada para publicarla en la página */
+      try{ await apiEscribir('POST', 'eventos', {tipo:'Config', edificio:MON, guardia:'Monitor', detalle:{clase:'llave_docs', ...r.pub}}); }catch(_){}
+      DOCS.priv = r.priv; DOCS.kid = r.pub.kid;
+      $('#llvCMsg').innerHTML = `<div class="msg ok">Llave <b>${esc(r.pub.kid)}</b> creada y descargada. Guarda el archivo en un lugar seguro y anota la contraseña.
+        Falta publicarla en la página para que los celulares la usen (llave pública <b>${esc(r.pub.kid)}</b>).</div>`;
+    }catch(e){ bt.disabled = false; msg('#llvCMsg', esc(e.message)); }
+  };
+}
+/* Bloque "Documentos protegidos" dentro del detalle de un registro */
+function docsHtml(d){
+  const ds = docsDe(d); if(!ds.length && !d.cifrado) return '';
+  return `<div class="h2">${icono('candado', 16)} Documentos protegidos</div><div id="docsBox" class="fotos">${DOCS.abierta()
+    ? ds.map((x, i) => `<figure class="fotoEt"><div class="carga" data-doc="${i}" role="status" aria-label="Abriendo"></div><figcaption>${esc(DOC_ETI[x.e] || 'Documento')}</figcaption></figure>`).join('')
+    : `<div class="msg">${ds.length ? ds.length + ' documento' + (ds.length === 1 ? '' : 's') + ' protegido' + (ds.length === 1 ? '' : 's') + '. ' : ''}Solo se ven con tu llave. <button class="btn" id="docsAbrir">Abrir con mi llave</button></div>`}</div>`;
+}
+async function pintarDocs(e){
+  const d = detalleCrudo(e), ds = docsDe(d);
+  const b = document.getElementById('docsAbrir');
+  if(b) b.onclick = () => abrirLlaveDocs(() => abrirDetalle(e));
+  if(!DOCS.abierta()) return;
+  for(let i = 0; i < ds.length; i++){
+    const el = document.querySelector(`#docsBox [data-doc="${i}"]`); if(!el) continue;
+    try{ const v = await DOCS.imagen(ds[i].p); el.outerHTML = `<img src="${v.url}" data-src="${v.url}" alt="${esc(DOC_ETI[ds[i].e] || 'Documento')}">`; }
+    catch(err){ el.outerHTML = `<div class="msg bad">No se pudo abrir (${esc(err.message)})</div>`; }
+  }
+}
+
 function horaReal(e){
   const d = detalleDe(e);
   const s = d.ts || e.created_at;
@@ -1270,7 +1464,7 @@ function firmaSvg(txt, alto = 90){
   /* el panel de firma es ~1.9 veces más ancho que alto */
   return `<svg class="firmaSvg" viewBox="0 0 1000 1000" preserveAspectRatio="none" style="height:${alto}px;width:${Math.round(alto * FIRMA_AR)}px" role="img" aria-label="Firma">${tr.map(t => `<polyline points="${t.map(p => p[0] + ',' + p[1]).join(' ')}" fill="none" stroke="#111418" stroke-width="2.2" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/>`).join('')}</svg>`;
 }
-const FOTO_TIPO = {anverso:'Carnet anverso', reverso:'Carnet reverso', tarjeta:'Tarjeta', documento:'Documento'};
+const FOTO_TIPO = {anverso:'Carnet anverso', reverso:'Carnet reverso', tarjeta:'Tarjeta', documento:'Documento', repartidor:'Repartidor con el paquete'};
 function valorTxt(v){
   if(v === null || v === undefined || v === '') return '';
   if(typeof v === 'boolean') return v ? 'Sí' : 'No';
@@ -1290,6 +1484,8 @@ function resumen(e, d){
   }
   if(e.tipo === 'Encomienda' || e.tipo === 'Entrega de encomienda')
     return [d.depto ? 'Depto ' + d.depto : '', d.destinatario, d.empresa].filter(Boolean).join(' · ');
+  if(e.tipo === 'Encargo en recepción') return [d.depto ? 'Deja depto ' + d.depto : '', d.deja, d.recoge ? 'para ' + d.recoge : '', d.empresa].filter(Boolean).join(' · ');
+  if(e.tipo === 'Retiro de encomienda') return [d.nombre ? 'Retiró ' + d.nombre : '', d.ci ? 'CI ' + d.ci : '', d.empresa, d.depto ? 'depto ' + d.depto : ''].filter(Boolean).join(' · ');
   if(e.tipo === 'Incidente') return [d.tipo, d.lugar, d.descripcion].filter(Boolean).join(' · ');
   if(e.tipo === 'Presencia') return presenciaTxt(d);
   for(const k of RESUMEN) if(d[k] && !OCULTOS.has(k)) return valorTxt(d[k]);
@@ -1375,6 +1571,8 @@ function pintarLista(){
 }
 
 function abrirDetalle(e){
+  const d0 = detalleCrudo(e);
+  if(d0.cifrado && DOCS.abierta() && !DOCS.claro.has(d0.cifrado)){ DOCS.texto(d0.cifrado).then(() => abrirDetalle(e)); }
   const d = detalleDe(e), t = horaReal(e), es = ESTILO[e.tipo] || {t:e.tipo};
   const filas = [['Guardia', e.guardia], ['Hora', t.toLocaleString('es',{weekday:'short',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})]];
   if(d.ts && Math.abs(fecha(e.created_at) - t) > 5*60e3)
@@ -1389,8 +1587,10 @@ function abrirDetalle(e){
     ${filas.filter(f => f[1]).map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><span>${k==='Mapa' ? v : esc(v)}</span></div>`).join('')}
     ${d.firma ? `<div class="h2">Firma</div><div class="firmaBox">${firmaSvg(d.firma, 120)}<small>${esc(e.guardia || '')} · ${esc(t.toLocaleString('es',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:false}))}</small></div>` : ''}
     ${fotos.length ? `<div class="fotos">${fotos.map((u, i) => { const et = Array.isArray(d.fotos_tipo) && FOTO_TIPO[d.fotos_tipo[i]]; return et ? `<figure class="fotoEt"><img loading="lazy" src="${esc(u)}" data-src="${esc(u)}" alt="${esc(et)}"><figcaption>${esc(et)}</figcaption></figure>` : `<img loading="lazy" src="${esc(u)}" data-src="${esc(u)}" alt="Foto">`; }).join('')}</div>` : ''}
+    ${docsHtml(d0)}
     ${recorridoHtml(d)}`;
   $('#sheet').classList.add('on');
+  pintarDocs(e);
   if(document.getElementById('mapaRonda')) pintarMapaRonda(d);
 }
 
@@ -4248,7 +4448,7 @@ const RSP_LIMITE = 1024 * 1024 * 1024;     // 1 GB del plan gratis
 const RSP_CARPETA = {
   'Visita':'Visitas', 'Salida de visita':'Visitas', 'Ingreso de turno':'Ingresos de turno', 'Foto de turno':'Ingresos de turno',
   'Salida de turno':'Salidas de turno', 'Doblar turno':'Ingresos de turno', 'Ronda':'Rondas', 'Incidente':'Incidentes',
-  'Encomienda':'Encomiendas', 'Entrega de encomienda':'Encomiendas', 'Hospedaje':'Hospedajes', 'Salida de hospedaje':'Hospedajes',
+  'Encomienda':'Encomiendas', 'Entrega de encomienda':'Encomiendas', 'Encargo en recepción':'Encomiendas', 'Retiro de encomienda':'Encomiendas', 'Hospedaje':'Hospedajes', 'Salida de hospedaje':'Hospedajes',
   'Advertencia':'Advertencias', 'Guardia sin uniforme':'Advertencias', 'Solicitud':'Peticiones', 'Respuesta':'Peticiones'};
 const rspNorm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const rspMb = b => (b / 1048576).toFixed(b < 10485760 ? 1 : 0) + ' MB';
@@ -4364,7 +4564,8 @@ async function rspDescargar(mes, btn){
     let nFotos = 0, bytes = 0, fallidas = 0;
     const tareas = [];
     for(const e of delMes){
-      const d = detalleDe(e), t = horaReal(e), ed = rspSeguro(e.edificio), carp = RSP_CARPETA[e.tipo] || 'Otros';
+      /* el respaldo guarda lo almacenado tal cual: carnets y CI siguen cifrados */
+      const d = detalleCrudo(e), t = horaReal(e), ed = rspSeguro(e.edificio), carp = RSP_CARPETA[e.tipo] || 'Otros';
       const clave = ed + '/' + carp;
       if(!porCarpeta.has(clave)) porCarpeta.set(clave, []);
       const fotos = fotosDe(d), nombres = [];
@@ -4377,6 +4578,12 @@ async function rspDescargar(mes, btn){
         const nom = `${sello}_${rspSeguro(e.tipo)}_${quien}${et}.${ext}`;
         nombres.push(carp + '/' + nom);
         tareas.push({u, ruta: raiz + '/' + ed + '/' + carp + '/' + nom});
+      });
+      docsDe(d).forEach((x, i) => {
+        const rel = x.p.replace(/^osiris\//, ''); usadas.add(rel);
+        const nom = `${sello}_${rspSeguro(e.tipo)}_${quien}_${rspSeguro(x.e || 'documento')}_protegido${i + 1}.osb`;
+        nombres.push(carp + '/' + nom);
+        tareas.push({u: SB_URL + '/storage/v1/object/public/' + x.p, ruta: raiz + '/' + ed + '/' + carp + '/' + nom});
       });
       porCarpeta.get(clave).push({e, d, t, fotos: nombres});
       indice.push({tipo: e.tipo, edificio: e.edificio, guardia: e.guardia, hora: t.toISOString(), detalle: d, fotos: nombres.map(n => ed + '/' + n)});
@@ -5044,7 +5251,7 @@ const TIPOS_BUS = [
   ['visitas','Visitas',['Visita','Salida de visita']],
   ['incid','Incidentes',['Incidente']],
   ['noved','Advertencias',['Advertencia','Guardia sin uniforme']],
-  ['encom','Encomiendas',['Encomienda','Entrega de encomienda']],
+  ['encom','Encomiendas',['Encomienda','Entrega de encomienda','Encargo en recepción','Retiro de encomienda']],
   ['rondas','Rondas',['Ronda']],
   ['turnos','Turnos',['Ingreso de turno','Salida de turno','Doblar turno']],
   ['hosp','Hospedajes',['Hospedaje','Salida de hospedaje']],
@@ -5052,7 +5259,7 @@ const TIPOS_BUS = [
 /* Carpeta (álbum de la galería) donde la app guarda la copia de cada foto en el celular */
 const ALBUM = {'Visita':'Pictures/OSIRIS Carnet y Pictures/OSIRIS Tarjetas', 'Salida de visita':'Pictures/OSIRIS Carnet',
   'Incidente':'Pictures/OSIRIS Incidentes', 'Ronda':'Pictures/OSIRIS Rondas', 'Encomienda':'Pictures/OSIRIS Encomiendas',
-  'Entrega de encomienda':'Pictures/OSIRIS Encomiendas', 'Hospedaje':'Pictures/OSIRIS Documentos',
+  'Entrega de encomienda':'Pictures/OSIRIS Encomiendas', 'Encargo en recepción':'Pictures/OSIRIS Encomiendas', 'Retiro de encomienda':'Pictures/OSIRIS Encomiendas', 'Hospedaje':'Pictures/OSIRIS Documentos',
   'Ingreso de turno':'Pictures/OSIRIS Turnos', 'Salida de turno':'Pictures/OSIRIS Turnos'};
 const SERVIDOR = 'Supabase (PostgreSQL) - proyecto sxyxklzgjukokgvmxiif';
 
@@ -5152,7 +5359,7 @@ function infoArchivo(url){
 }
 const fCompleta = t => t ? t.toLocaleString('es', {day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false}) : '-';
 function huellaTexto(e){
-  const d = detalleDe(e), orden = {};
+  const d = detalleCrudo(e), orden = {};
   Object.keys(d).sort().forEach(k => orden[k] = d[k]);
   return JSON.stringify({id: e.id, tipo: e.tipo, edificio: e.edificio, guardia: e.guardia, created_at: e.created_at, device_id: e.device_id, detalle: orden});
 }
@@ -5162,7 +5369,17 @@ async function generarCertificado(){
   if(!elegidos.length) return;
   const out = $('#bOut'), btn = $('#bCert'), ed = st.edif, mes = mesActual();
   const paso = t => out.innerHTML = `<div class="msg">${esc(t)}</div>`;
+  /* carnets / CI protegidos: se incluyen solo con la llave del titular abierta */
+  const conDocs = elegidos.some(x => { const d = detalleCrudo(x.e); return d.cifrado || docsDe(d).length; });
+  if(conDocs && !DOCS.abierta() && !BUS.sinDocs){
+    out.innerHTML = `<div class="msg">${icono('candado', 14)} Algunos registros tienen carnets o CI protegidos: solo se incluyen abriendo tu llave.
+      <div class="acts" style="margin-top:8px"><button class="btn prim" id="bLlv">Abrir mi llave</button><button class="btn" id="bSinDocs">Generar sin ellos</button></div></div>`;
+    $('#bLlv').onclick = () => abrirLlaveDocs(() => { $('#sheet').classList.remove('on'); generarCertificado(); });
+    $('#bSinDocs').onclick = () => { BUS.sinDocs = true; generarCertificado().finally(() => { BUS.sinDocs = false; }); };
+    return;
+  }
   btn.disabled = true;
+  if(DOCS.abierta()) await DOCS.preparar(elegidos.map(x => x.e));
   try{
     paso('Cargando el generador de PDF…');
     const JsPDF = await cargarJsPDF();
@@ -5248,6 +5465,24 @@ async function generarCertificado(){
         doc.setFont('helvetica', 'normal'); doc.setTextColor(...gris);
         const lin = [`Archivo en el servidor: ${info.ruta}`, `Cargada al servidor: ${info.subida ? fCompleta(info.subida) : 'ver registro'}${img ? '   |   Tamaño: ' + Math.round(img.bytes / 1024) + ' KB' : ''}`,
           `Copia original en el celular de origen: galería, carpeta "${ALBUM[e.tipo] || 'Pictures/OSIRIS'}"`];
+        for(const l of lin) for(const s of doc.splitTextToSize(pdfTxt(l), W - 2 * M)){ espacio(4); doc.text(s, M, y); y += 3.8; }
+        y += 4;
+      }
+      /* documentos protegidos (carnets): abiertos con la llave del titular */
+      const dcs = docsDe(detalleCrudo(e));
+      for(let j = 0; j < dcs.length; j++){
+        let img = null;
+        if(DOCS.abierta()){ try{ img = await fotoParaPdf((await DOCS.imagen(dcs[j].p)).url); }catch(_){} }
+        const maxW = W - 2 * M - 40, maxH = 95;
+        let w = maxW, h = maxH;
+        if(img){ const r = img.w / img.h; if(maxW / r <= maxH){ w = maxW; h = maxW / r; } else { h = maxH; w = maxH * r; } }
+        espacio((img ? h : 0) + 18);
+        if(img){ doc.addImage(img.data, 'JPEG', (W - w) / 2, y, w, h); doc.setDrawColor(...linea); doc.rect((W - w) / 2, y, w, h); y += h + 4; }
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5); doc.setTextColor(...oscuro);
+        doc.text(pdfTxt(`${DOC_ETI[dcs[j].e] || 'Documento'} (documento protegido)` + (img ? '' : ' - no incluido: requiere la llave del titular')), M, y); y += 4;
+        doc.setFont('helvetica', 'normal'); doc.setTextColor(...gris);
+        const lin = [`Archivo cifrado en el servidor: ${dcs[j].p}`,
+          'Cifrado en el celular de origen antes de subir (AES-256-GCM + RSA-OAEP); abierto con la llave privada del titular para este certificado.'];
         for(const l of lin) for(const s of doc.splitTextToSize(pdfTxt(l), W - 2 * M)){ espacio(4); doc.text(s, M, y); y += 3.8; }
         y += 4;
       }
@@ -5598,7 +5833,8 @@ async function pintarAjustes(){
     <div class="lista"><div class="it" id="cCel"><span class="sic">${icono('celular', 20)}</span><div class="t"><b>Celulares corporativos</b><small>Funciones, turnos y datos que reciben los celulares de cada edificio</small></div><span class="ichev0">${icono('atras', 16)}</span></div>
       <div class="it" id="cNoc"><span class="sic">${icono('reloj', 20)}</span><div class="t"><b>Control nocturno</b><small>Verificaciones de presencia con selfie, por edificio y por guardia</small></div><span class="ichev0">${icono('atras', 16)}</span></div>
       <div class="it" id="cDoc"><span class="sic">${icono('informe', 20)}</span><div class="t"><b>Comunicados, propuestas y llamados de atención</b><small>Circulares y comunicados en PDF, propuestas de servicio, presentación del sistema y advertencias de cada guardia</small></div><span class="ichev0">${icono('atras', 16)}</span></div>
-      <div class="it" id="cRsp"><span class="sic">${icono('archivo', 20)}</span><div class="t"><b>Respaldo y espacio</b><small>Fotos en la nube, respaldo de cada mes y abrir un respaldo</small></div><span class="ichev0">${icono('atras', 16)}</span></div></div>
+      <div class="it" id="cRsp"><span class="sic">${icono('archivo', 20)}</span><div class="t"><b>Respaldo y espacio</b><small>Fotos en la nube, respaldo de cada mes y abrir un respaldo</small></div><span class="ichev0">${icono('atras', 16)}</span></div>
+      <div class="it" id="cLlv"><span class="sic">${icono('candado', 20)}</span><div class="t"><b>Documentos protegidos</b><small>Tu llave para abrir carnets y CI de visitas, huéspedes y repartidores</small></div><span class="ichev0">${icono('atras', 16)}</span></div></div>
     ${pendientes ? `<div class="h2" style="color:var(--warn)">Piden acceso (${pendientes})</div><div class="card">${solicitudes.map(x => `
       <div class="lnk" data-tok="${esc(x.tok)}" data-url="${esc(x.l.url)}" data-nom="${esc(x.l.nombre)}" data-ed="${esc(x.l.ed)}" data-clase="${x.l.clase}">
         <b>${esc(x.d.equipo || 'Dispositivo')}</b>
@@ -5670,6 +5906,7 @@ $('#v-cfg').addEventListener('click', async ev => {
   if(t.closest('#cNoc')){ NOC.hist = null; NOC.noche = null; return irA('noc'); }
   if(t.closest('#cDoc')) return irA('doc');
   if(t.closest('#cRsp')) return abrirRespaldo();
+  if(t.closest('#cLlv')) return abrirLlaveDocs();
   const tb = t.closest('[data-tema]');
   if(tb){ guardar('tema', tb.dataset.tema); aplicarTema(tb.dataset.tema);
     tb.parentNode.querySelectorAll('[data-tema]').forEach(b => b.classList.toggle('on', b === tb));
