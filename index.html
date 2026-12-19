@@ -3953,9 +3953,14 @@ const ANCHOS = {selfie:20, respondio:20, horaResp:22, reaccion:24, firma:38, n:9
 
 const INF = {url:null, blob:null, nombre:'', abierta:null, pref:null};
 /* Preferencias por edificio (secciones, columnas, papel), guardadas en este celular */
-function prefInforme(){
-  const ed = st.edif || '';
+function prefInforme(edPedido){
+  const ed = edPedido || st.edif || '';
   if(INF.pref && INF.pref.ed === ed) return INF.pref;
+  if(edPedido && edPedido !== st.edif){
+    /* otro edificio (respaldo): sus preferencias sin tocar las de la pantalla */
+    const guardada = INF.pref; INF.pref = null;
+    try{ return prefInforme(); } finally{ INF.pref = guardada; }
+  }
   let p = null;
   try{ p = JSON.parse(leer('inf_' + ed) || 'null'); }catch(_){}
   const base = {ed, papel:'carta', vacias:true, carta:true, secc:{}, ocultas:{}};
@@ -4074,9 +4079,16 @@ function emparejar(entradas, salidas, clave){
 }
 
 
-async function generarInforme(){
-  const ed = st.edif, mes = mesActual(), P = prefInforme();
-  const res = $('#iRes'), btn = $('#iGen');
+async function generarInforme(opts = {}){
+  const silencioso = !!opts.silencioso;
+  const ed = opts.ed || st.edif, mes = opts.mes || mesActual();
+  let P = prefInforme(opts.ed);
+  if(opts.completo){
+    /* informe completo: todas las secciones y columnas */
+    P = {...P, secc:{}, ocultas:{}};
+    for(const s of SECC_INF){ P.secc[s.k] = true; P.ocultas[s.k] = []; }
+  }
+  const res = silencioso ? document.createElement('div') : $('#iRes'), btn = silencioso ? document.createElement('button') : $('#iGen');
   const paso = t => res.innerHTML = `<div class="msg">${esc(t)}</div>`;
   if(!SECC_INF.some(s => P.secc[s.k])){ res.innerHTML = '<div class="msg bad">Marca al menos una sección.</div>'; return; }
   btn.disabled = true;
@@ -4424,6 +4436,7 @@ async function generarInforme(){
       doc.text(`Página ${i} de ${n}`, W - M, H - 6, {align:'right'});
     }
     doc.setTextColor(0);
+    if(silencioso) return {nombre: pdfTxt(`Informe ${ed} ${mesTxt(mes)}.pdf`).replace(/[\\/:*?"<>|]/g, '-'), blob: doc.output('blob')};
     INF.nombre = pdfTxt(`Informe ${ed} ${mesTxt(mes)}.pdf`).replace(/[\\/:*?"<>|]/g, '-');
     INF.blob = doc.output('blob');
     if(INF.url) URL.revokeObjectURL(INF.url);
@@ -4432,6 +4445,7 @@ async function generarInforme(){
       <div class="acts"><a class="btn prim" style="text-align:center;text-decoration:none" href="${INF.url}" target="_blank" rel="noopener">Ver PDF</a>
       <button class="btn prim" id="iShare">Compartir</button></div>`;
   }catch(e){
+    if(silencioso) throw e;
     res.innerHTML = `<div class="msg bad">No se pudo generar el informe (${esc(e.message)}). Revisa tu conexión e inténtalo de nuevo.</div>`;
   }finally{ btn.disabled = false; }
 }
@@ -4590,14 +4604,29 @@ async function rspDescargar(mes, btn){
     }
     /* fotos que están en la nube pero sin registro: también se guardan */
     for(const o of objsMes) if(!usadas.has(o.ruta)) tareas.push({u: SB_URL + '/storage/v1/object/public/osiris/' + o.ruta, ruta: raiz + '/' + rspSeguro(o.ed || 'General') + '/Otros/fotos_sin_registro/' + rspSeguro(o.ruta.split('/').pop())});
-    /* CSV por carpeta */
+    /* Excel por carpeta (columnas separadas, con filtro) */
+    paso('Armando las planillas de Excel…');
+    const X = await cargarXLSX();
     for(const [clave, l] of porCarpeta){
       const campos = [...new Set(l.flatMap(x => camposVisibles(x.d).map(([k]) => k)))];
-      const cab = ['Fecha', 'Hora', 'Tipo', 'Guardia', ...campos.map(k => ETIQUETAS[k] || k), 'Firma', 'Fotos'];
-      const filas = l.map(x => [fDia(x.t), fHora(x.t), x.e.tipo, x.e.guardia || '', ...campos.map(k => valorTxt(x.d[k])), x.d.firma ? 'Firmó' : '', x.fotos.join(' | ')]);
-      zip.file(raiz + '/' + clave + '/registros.csv', '﻿' + [cab, ...filas].map(f => f.map(csvCelda).join(',')).join('\r\n'));
+      const cab = ['Fecha', 'Hora', 'Tipo', 'Guardia', ...campos.map(k => ETIQUETAS[k] || (k.charAt(0).toUpperCase() + k.slice(1).replace(/_/g, ' '))), 'Firma', 'Fotos'];
+      const filas = l.map(x => [fDia(x.t), fHora(x.t), x.e.tipo, x.e.guardia || '', ...campos.map(k => valorTxt(x.d[k])), x.d.firma ? 'Firmó' : '', x.fotos.map(f => f.split('/').pop()).join('\n')]);
+      const ws = X.utils.aoa_to_sheet([cab, ...filas]);
+      ws['!cols'] = cab.map((c, i) => ({wch: Math.min(i === cab.length - 1 ? 60 : 40, Math.max(c.length + 2, ...filas.slice(0, 300).map(f => String(f[i] || '').split('\n')[0].length + 2)))}));
+      ws['!autofilter'] = {ref: X.utils.encode_range({s:{r:0, c:0}, e:{r:filas.length, c:cab.length - 1}})};
+      const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, rspSeguro(clave.split('/').pop()).slice(0, 31) || 'Registros');
+      zip.file(raiz + '/' + clave + '/registros.xlsx', X.write(wb, {type:'array', bookType:'xlsx'}));
       /* firmas de salida como imagen SVG */
       for(const x of l) if(x.d.firma){ const s = firmaSvg(x.d.firma, 120); if(s) zip.file(raiz + '/' + clave + '/firmas/' + rspSeguro(fDia(x.t) + '_' + fHora(x.t) + '_' + (x.e.guardia || '')) + '.svg', s.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ')); }
+    }
+    /* informe mensual COMPLETO (PDF) de cada edificio del mes */
+    const edsMes = [...new Set(delMes.map(e => e.edificio).filter(x => x && x !== MON))];
+    const mesObj = {y, m: m - 1}, informesMal = [];
+    for(let i = 0; i < edsMes.length; i++){
+      paso(`Armando el informe mensual ${i + 1} de ${edsMes.length} (${edsMes[i]})…`);
+      try{ const r = await generarInforme({ed: edsMes[i], mes: mesObj, completo: true, silencioso: true});
+        if(r) zip.file(raiz + '/' + rspSeguro(edsMes[i]) + '/' + r.nombre, r.blob, {binary: true}); }
+      catch(_){ informesMal.push(edsMes[i]); }
     }
     /* fotos: de a 6 a la vez. En el celular el ZIP se arma en PARTES (para no
        quedarse sin memoria): cada parte se guarda con un toque y se libera. */
@@ -4629,7 +4658,7 @@ async function rspDescargar(mes, btn){
       hechas++; if(hechas % 10 === 0) paso(`Descargando fotos… ${hechas} de ${total}`); } };
     paso(`Descargando fotos… 0 de ${total}`);
     zip.file(raiz + '/respaldo.json', JSON.stringify({version: 1, mes, generado: new Date().toISOString(), eventos: indice}));
-    zip.file(raiz + '/LEEME.txt', `Respaldo OSIRIS de ${rspMesNombre(mes)}\r\nCarpetas por edificio. En cada carpeta: registros.csv (se abre con Excel) y las fotos con fecha, hora y nombre.\r\nSi el respaldo vino en varias partes (_parte1, _parte2...), guarda todas: los registros están en la parte 1 y las fotos repartidas.\r\nPara buscar algo: monitor > Ajustes > Respaldo y espacio > Abrir respaldo.\r\n`);
+    zip.file(raiz + '/LEEME.txt', `Respaldo OSIRIS de ${rspMesNombre(mes)}\r\nCarpetas por edificio. En cada edificio: el informe mensual en PDF y, por tipo, registros.xlsx (Excel) con las fotos con fecha, hora y nombre.\r\nSi el respaldo vino en varias partes (_parte1, _parte2...), guarda todas: los registros están en la parte 1 y las fotos repartidas.\r\nPara buscar algo: monitor > Ajustes > Respaldo y espacio > Abrir respaldo.\r\n`);
     for(;;){
       await Promise.all(Array.from({length: 6}, trabajar));
       if(!tareas.length) break;
@@ -4640,7 +4669,7 @@ async function rspDescargar(mes, btn){
     /* marcar el mes como respaldado (con reintentos: en el celular la red se corta al guardar) */
     const marca = nuevoEvento('Config', MON, 'Supervisión', {clase: 'respaldo', mes, fotos: nFotos, bytes, registros: delMes.length, fallidas, partes: partesGuardadas.length});
     const marcar = async () => { for(let i = 0; i < 4; i++){ try{ await apiEscribir('POST', 'eventos', marca); return true; }catch(_){ await new Promise(r => setTimeout(r, 2500 * (i + 1))); } } return false; };
-    const listo = `Respaldo de ${esc(rspMesNombre(mes))}: ${delMes.length} registros, ${nFotos} fotos (${rspMb(bytes)})${partesGuardadas.length > 1 ? ' en ' + partesGuardadas.length + ' partes' : ''}${fallidas ? `, ${fallidas} fotos no se pudieron bajar` : ''}. Súbelo a tu Drive.`;
+    const listo = `Respaldo de ${esc(rspMesNombre(mes))}: ${delMes.length} registros, ${nFotos} fotos (${rspMb(bytes)})${partesGuardadas.length > 1 ? ' en ' + partesGuardadas.length + ' partes' : ''}${fallidas ? `, ${fallidas} fotos no se pudieron bajar` : ''}${informesMal.length ? `. Sin informe PDF: ${esc(informesMal.join(', '))}` : `, ${edsMes.length} informe${edsMes.length === 1 ? '' : 's'} PDF`}. Súbelo a tu Drive.`;
     if(await marcar()){ msg.innerHTML = `<div class="msg ok">${listo}</div>`; pintarRespaldo(); }
     else {
       msg.innerHTML = `<div class="msg bad">${listo}<br>No se pudo marcar como respaldado (sin conexión). <button class="btn" id="rspMarcar">Marcar ahora</button></div>`;
