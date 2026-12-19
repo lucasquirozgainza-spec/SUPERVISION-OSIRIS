@@ -1060,10 +1060,66 @@ const DOCS = {
     try{ pk = new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM', iv:this.b64u.dec(a.iv), additionalData:new TextEncoder().encode(a.kid)}, k, this.b64u.dec(a.llave))); }
     catch(_){ throw new Error('Contraseña incorrecta'); }
     this.priv = await crypto.subtle.importKey('pkcs8', pk, {name:'RSA-OAEP', hash:'SHA-256'}, false, ['decrypt']);
-    pk.fill(0);
     this.kid = a.kid;
+    /* se guarda un momento en memoria por si quiere activar Face ID en este celular */
+    if(this.pk8) this.pk8.fill(0);
+    this.pk8 = pk; setTimeout(() => { if(this.pk8 === pk){ pk.fill(0); this.pk8 = null; } }, 5 * 60e3);
   },
+  /* ---- Face ID / huella: la llave queda en ESTE celular, cifrada, y solo
+     se abre con la biometría (llave de acceso con extensión PRF) ---- */
+  FID: 'osiris_llave_faceid',
+  pk8: null,   /* llave recién abierta con archivo, para activar Face ID (solo en memoria) */
+  async faceIdPosible(){
+    try{ return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); }catch(_){ return false; }
+  },
+  faceIdGuardado(){ try{ return JSON.parse(localStorage.getItem(this.FID) || 'null'); }catch(_){ return null; } },
+  async _sal(){ return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('osiris-llave-documentos-v1'))); },
+  async _aes(prf){
+    const k = await crypto.subtle.importKey('raw', prf, 'HKDF', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({name:'HKDF', hash:'SHA-256', salt:new Uint8Array(32), info:new TextEncoder().encode('osiris-docs')}, k, {name:'AES-GCM', length:256}, false, ['encrypt', 'decrypt']);
+  },
+  async _prf(credId){
+    const a = await navigator.credentials.get({publicKey:{challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname,
+      allowCredentials: credId ? [{type:'public-key', id: credId}] : [], userVerification:'required', extensions:{prf:{eval:{first: await this._sal()}}}}});
+    const r = a.getClientExtensionResults();
+    if(!r.prf || !r.prf.results || !r.prf.results.first) throw new Error('este navegador no permite abrir la llave con Face ID (en iPhone hace falta iOS 18 o más nuevo)');
+    return {prf: new Uint8Array(r.prf.results.first), id: new Uint8Array(a.rawId)};
+  },
+  /* paso 1: crea la llave de acceso (Face ID) */
+  async faceIdCrear(){
+    const cred = await navigator.credentials.create({publicKey:{challenge: crypto.getRandomValues(new Uint8Array(32)),
+      rp:{name:'OSIRIS Monitor', id: location.hostname},
+      user:{id: crypto.getRandomValues(new Uint8Array(16)), name:'OSIRIS documentos ' + this.kid, displayName:'OSIRIS documentos protegidos'},
+      pubKeyCredParams:[{type:'public-key', alg:-7}, {type:'public-key', alg:-257}],
+      authenticatorSelection:{authenticatorAttachment:'platform', residentKey:'preferred', userVerification:'required'},
+      extensions:{prf:{eval:{first: await this._sal()}}}}});
+    const r = cred.getClientExtensionResults();
+    if(r.prf && r.prf.enabled === false) throw new Error('este navegador no permite guardar la llave con Face ID (en iPhone hace falta iOS 18 o más nuevo)');
+    const id = new Uint8Array(cred.rawId);
+    if(r.prf && r.prf.results && r.prf.results.first) await this._faceIdGuardar(id, new Uint8Array(r.prf.results.first));
+    return id;
+  },
+  /* paso 2 (si hizo falta): confirma con Face ID y guarda la llave cifrada */
+  async faceIdConfirmar(id){ const x = await this._prf(id); await this._faceIdGuardar(x.id, x.prf); },
+  async _faceIdGuardar(id, prf){
+    if(!this.pk8) throw new Error('vuelve a abrir la llave con tu archivo');
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData:new TextEncoder().encode(this.kid)}, await this._aes(prf), this.pk8));
+    localStorage.setItem(this.FID, JSON.stringify({kid:this.kid, cred:this.b64u.enc(id), iv:this.b64u.enc(iv), ct:this.b64u.enc(ct), t:new Date().toISOString()}));
+    this.pk8.fill(0); this.pk8 = null;
+  },
+  async abrirFaceId(){
+    const g = this.faceIdGuardado(); if(!g) throw new Error('Face ID no está activado en este celular');
+    const x = await this._prf(this.b64u.dec(g.cred));
+    let pk;
+    try{ pk = new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM', iv:this.b64u.dec(g.iv), additionalData:new TextEncoder().encode(g.kid)}, await this._aes(x.prf), this.b64u.dec(g.ct))); }
+    catch(_){ throw new Error('no se pudo abrir con Face ID'); }
+    this.priv = await crypto.subtle.importKey('pkcs8', pk, {name:'RSA-OAEP', hash:'SHA-256'}, false, ['decrypt']);
+    pk.fill(0); this.kid = g.kid;
+  },
+  faceIdQuitar(){ try{ localStorage.removeItem(this.FID); }catch(_){} },
   cerrar(){
+    if(this.pk8){ this.pk8.fill(0); this.pk8 = null; }
     this.priv = null; this.kid = null; this.claro.clear();
     for(const v of this.imgs.values()) try{ URL.revokeObjectURL(v.url); }catch(_){}
     this.imgs.clear();
@@ -1126,10 +1182,16 @@ async function abrirLlaveDocs(despues){
     <div class="sub">Carnets y CI de visitas, huéspedes y repartidores</div><div id="llvBox"><div class="carga" role="status" aria-label="Cargando"></div></div>`;
   $('#sheet').classList.add('on');
   const box = $('#llvBox'), pub = await DOCS.publicada();
+  const fidOk = await DOCS.faceIdPosible(), fid = DOCS.faceIdGuardado();
   const estado = DOCS.abierta()
     ? `<div class="msg ok">${icono('candado', 16)} Llave abierta en esta pestaña (${esc(DOCS.kid)}). Al cerrar o recargar la página se vuelve a cerrar.</div>
+       ${fidOk && !fid && DOCS.pk8 ? `<div class="msg">En este celular puedes abrirla con <b>Face ID</b> (o huella) sin el archivo. La llave queda guardada aquí, cifrada, y solo se abre con tu cara o huella.
+         <div class="acts" style="margin-top:8px"><button class="btn prim" id="llvFid">Activar Face ID en este celular</button></div><div id="llvFidMsg"></div></div>` : ''}
+       ${fid ? `<div style="font-size:13px;color:var(--mute);margin-top:8px">Face ID activado en este equipo. <button class="btn" id="llvFidQuitar" style="margin-left:6px">Quitar</button></div>` : ''}
        <div class="acts" style="margin-top:8px"><button class="btn" id="llvCerrar">Cerrar llave ahora</button></div>`
-    : `<label class="field"><span>Archivo de tu llave</span><input type="file" id="llvArch" accept=".json,application/json"></label>
+    : `${fid ? `<button class="btn prim" id="llvFidAbrir" style="width:100%;margin-bottom:10px">Abrir con Face ID</button><div id="llvFidMsg"></div>
+        <div style="font-size:13px;color:var(--mute);margin:6px 0">o con tu archivo de llave:</div>` : ''}
+       <label class="field"><span>Archivo de tu llave</span><input type="file" id="llvArch" accept=".json,application/json"></label>
        <label class="field"><span>Contraseña de la llave</span><input type="password" id="llvPass" autocomplete="current-password"></label>
        <div id="llvMsg"></div><button class="btn prim" id="llvAbrir">Abrir documentos</button>`;
   box.innerHTML = `${info('Los carnets se cifran en el celular del guardia antes de subir. En la nube solo queda un archivo ilegible: aunque alguien entre a la nube, no puede verlos. Solo se abren aquí, con <b>tu archivo de llave y tu contraseña</b>. Nada sale de tu computadora.', 'Cómo funciona')}
@@ -1155,6 +1217,29 @@ async function abrirLlaveDocs(despues){
     }catch(e){ b.disabled = false; msg('#llvMsg', esc(e.message)); }
   };
   const c = $('#llvCerrar'); if(c) c.onclick = () => { DOCS.cerrar(); if(vistaActual === 'mov') pintarLista(); abrirLlaveDocs(); };
+  const fa = $('#llvFidAbrir');
+  if(fa) fa.onclick = async () => {
+    fa.disabled = true;
+    try{
+      await DOCS.abrirFaceId();
+      await DOCS.preparar([...(st.datos || []), ...((BUS.res || []).map(x => x.e))]);
+      if(vistaActual === 'mov') pintarLista(); else if(vistaActual === 'bus') pintarBuscar();
+      if(typeof despues === 'function') return despues();
+      abrirLlaveDocs();
+    }catch(e){ fa.disabled = false; msg('#llvFidMsg', esc(e.message || 'Face ID cancelado')); }
+  };
+  const fq = $('#llvFidQuitar'); if(fq) fq.onclick = () => { if(confirm('¿Quitar Face ID de este equipo? Después tendrás que usar tu archivo de llave.')){ DOCS.faceIdQuitar(); abrirLlaveDocs(); } };
+  const fx = $('#llvFid');
+  if(fx) fx.onclick = async () => {
+    fx.disabled = true;
+    try{
+      const id = await DOCS.faceIdCrear();
+      if(DOCS.faceIdGuardado()) return abrirLlaveDocs();
+      /* algunos celulares piden confirmar una vez más con Face ID */
+      $('#llvFidMsg').innerHTML = `<div class="msg">Falta un paso: <button class="btn prim" id="llvFid2">Confirmar con Face ID</button></div>`;
+      $('#llvFid2').onclick = async () => { try{ await DOCS.faceIdConfirmar(id); abrirLlaveDocs(); }catch(e){ msg('#llvFidMsg', esc(e.message || 'Face ID cancelado')); } };
+    }catch(e){ fx.disabled = false; msg('#llvFidMsg', esc(e.message || 'Face ID cancelado')); }
+  };
   $('#llvCrear').onclick = async () => {
     const p1 = $('#llvN1').value, p2 = $('#llvN2').value;
     if(p1.length < 12) return msg('#llvCMsg', 'La contraseña debe tener al menos 12 caracteres.');
@@ -1175,6 +1260,8 @@ async function abrirLlaveDocs(despues){
 }
 /* Bloque "Documentos protegidos" dentro del detalle de un registro */
 function docsHtml(d){
+  let adm = false; try{ adm = ACC.modo === 'admin'; }catch(_){}
+  if(adm) return '';   /* los links de administradores no ven documentos */
   const ds = docsDe(d); if(!ds.length && !d.cifrado) return '';
   return `<div class="h2">${icono('candado', 16)} Documentos protegidos</div><div id="docsBox" class="fotos">${DOCS.abierta()
     ? ds.map((x, i) => `<figure class="fotoEt"><div class="carga" data-doc="${i}" role="status" aria-label="Abriendo"></div><figcaption>${esc(DOC_ETI[x.e] || 'Documento')}</figcaption></figure>`).join('')
@@ -1449,7 +1536,16 @@ function fotosDe(d){
   add(d._foto_turno);
   if(Array.isArray(d.fotos_url)) d.fotos_url.forEach(add);
   else if(typeof d.fotos_url === 'string') d.fotos_url.split(/[,\s]+/).forEach(add);
-  return [...new Set(out)];
+  let l = [...new Set(out)];
+  /* links de administradores: ven los datos, NUNCA las fotos de carnets */
+  let adm = false; try{ adm = ACC.modo === 'admin'; }catch(_){}
+  if(adm){
+    if(Array.isArray(d.fotos_tipo) && Array.isArray(d.fotos_url)){
+      const doc = new Set(d.fotos_url.filter((u, i) => ['anverso', 'reverso', 'documento', 'carnet'].includes(d.fotos_tipo[i])));
+      l = l.filter(u => !doc.has(u));
+    } else if(d.ci !== undefined || d.huesped || d.documento || d.cifrado) l = [];   /* visitas y hospedajes antiguos sin etiqueta */
+  }
+  return l;
 }
 /* Firma del guardia ("x,y x,y|..." en escala 0-1000) → trazos */
 function trazosFirma(txt){
@@ -4784,10 +4880,13 @@ async function rspVerItem(i){
   if(ll) ll.onclick = () => {
     /* abre la llave en un panel propio y vuelve al registro (el respaldo sigue cargado) */
     const fondo = document.createElement('div'); fondo.id = 'rspLlvBox'; fondo.className = 'card'; fondo.style.marginTop = '10px';
-    fondo.innerHTML = `<label class="field"><span>Archivo de tu llave</span><input type="file" id="rlArch" accept=".json,application/json"></label>
+    fondo.innerHTML = `${DOCS.faceIdGuardado() ? '<button class="btn prim" id="rlFid" style="width:100%;margin-bottom:10px">Abrir con Face ID</button>' : ''}
+      <label class="field"><span>Archivo de tu llave</span><input type="file" id="rlArch" accept=".json,application/json"></label>
       <label class="field"><span>Contraseña de la llave</span><input type="password" id="rlPass" autocomplete="current-password"></label>
       <div id="rlMsg"></div><button class="btn prim" id="rlAbrir">Abrir documentos</button>`;
     box.after(fondo);
+    const rf = $('#rlFid');
+    if(rf) rf.onclick = async () => { try{ await DOCS.abrirFaceId(); fondo.remove(); rspVerItem(i); }catch(e){ $('#rlMsg').innerHTML = `<div class="msg bad">${esc(e.message || 'Face ID cancelado')}</div>`; } };
     $('#rlAbrir').onclick = async () => {
       const f = $('#rlArch').files[0], p = $('#rlPass').value;
       if(!f || !p){ $('#rlMsg').innerHTML = '<div class="msg bad">Elige el archivo y escribe la contraseña.</div>'; return; }
