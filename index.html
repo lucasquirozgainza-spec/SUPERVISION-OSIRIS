@@ -4557,7 +4557,7 @@ async function rspDescargar(mes, btn){
       ev.push(...pg); if(pg.length < 1000) break;
     }
     const delMes = ev.filter(e => { const t = horaReal(e); return t >= desde && t < hasta; });
-    const zip = new JSZip(), raiz = 'Osiris_' + mes;
+    let zip = new JSZip(); const raiz = 'Osiris_' + mes;
     const porCarpeta = new Map(), usadas = new Set(), indice = [];
     const objsMes = (RSP.objs || []).filter(o => o.ms && rspMesDe(o.ms) === mes);
     const rutaDeUrl = u => { const i = String(u).indexOf('/object/public/osiris/'); return i >= 0 ? decodeURIComponent(String(u).slice(i + 22)) : null; };
@@ -4599,24 +4599,53 @@ async function rspDescargar(mes, btn){
       /* firmas de salida como imagen SVG */
       for(const x of l) if(x.d.firma){ const s = firmaSvg(x.d.firma, 120); if(s) zip.file(raiz + '/' + clave + '/firmas/' + rspSeguro(fDia(x.t) + '_' + fHora(x.t) + '_' + (x.e.guardia || '')) + '.svg', s.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ')); }
     }
-    /* fotos: de a 6 a la vez */
-    let hechas = 0;
-    const trabajar = async () => { for(;;){ const t = tareas.shift(); if(!t) return;
-      try{ const r = await fetch(t.u); if(!r.ok) throw 0; const b = await r.blob(); zip.file(t.ruta, b, {binary: true}); nFotos++; bytes += b.size; }catch(_){ fallidas++; }
-      hechas++; if(hechas % 10 === 0) paso(`Descargando fotos… ${hechas} de ${hechas + tareas.length}`); } };
-    const total = tareas.length;
+    /* fotos: de a 6 a la vez. En el celular el ZIP se arma en PARTES (para no
+       quedarse sin memoria): cada parte se guarda con un toque y se libera. */
+    const movil = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const LIM = movil ? 120 * 1048576 : 450 * 1048576;
+    let hechas = 0, parte = 1, enParte = 0;
+    const total = tareas.length, partesGuardadas = [];
+    const guardarParte = async (final) => {
+      const nombre = raiz + (final && parte === 1 ? '' : '_parte' + parte) + '.zip';
+      paso(`Armando ${parte > 1 || !final ? 'la parte ' + parte : 'el ZIP'}…`);
+      const blob = await zip.generateAsync({type: 'blob', compression: 'STORE'}, p => { if(p.percent && Math.round(p.percent) % 10 === 0) paso(`Armando ${parte > 1 || !final ? 'la parte ' + parte : 'el ZIP'}… ${Math.round(p.percent)}%`); });
+      const url = URL.createObjectURL(blob);
+      const bajar = () => { const a = document.createElement('a'); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove(); };
+      if(movil){
+        /* el celular solo deja guardar con un toque */
+        await new Promise(ok => {
+          msg.innerHTML = `<div class="msg ok">${final && parte === 1 ? 'Respaldo listo' : 'Parte ' + parte + ' lista'} (${rspMb(blob.size)}).
+            <div class="acts" style="margin-top:8px"><button class="btn prim" id="rspGuardar">Guardar ${esc(nombre)}</button></div>
+            ${final ? '' : '<div style="font-size:13px;margin-top:6px">Después de guardarla sigue con la parte siguiente.</div>'}</div>`;
+          $('#rspGuardar').onclick = () => { bajar(); setTimeout(ok, 1500); };
+        });
+      } else bajar();
+      setTimeout(() => URL.revokeObjectURL(url), 120000);
+      partesGuardadas.push(nombre);
+      zip = new JSZip(); enParte = 0; parte++;
+    };
+    const trabajar = async () => { for(;;){ if(enParte >= LIM) return; const t = tareas.shift(); if(!t) return;
+      try{ const r = await fetch(t.u); if(!r.ok) throw 0; const b = await r.blob(); zip.file(t.ruta, b, {binary: true}); nFotos++; bytes += b.size; enParte += b.size; }catch(_){ fallidas++; }
+      hechas++; if(hechas % 10 === 0) paso(`Descargando fotos… ${hechas} de ${total}`); } };
     paso(`Descargando fotos… 0 de ${total}`);
-    await Promise.all(Array.from({length: 6}, trabajar));
     zip.file(raiz + '/respaldo.json', JSON.stringify({version: 1, mes, generado: new Date().toISOString(), eventos: indice}));
-    zip.file(raiz + '/LEEME.txt', `Respaldo OSIRIS de ${rspMesNombre(mes)}\r\nCarpetas por edificio. En cada carpeta: registros.csv (se abre con Excel) y las fotos con fecha, hora y nombre.\r\nPara buscar algo: monitor > Ajustes > Respaldo y espacio > Abrir respaldo.\r\n`);
-    paso('Armando el ZIP…');
-    const blob = await zip.generateAsync({type: 'blob', compression: 'STORE'}, p => { if(p.percent && Math.round(p.percent) % 10 === 0) paso(`Armando el ZIP… ${Math.round(p.percent)}%`); });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = raiz + '.zip'; document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    zip.file(raiz + '/LEEME.txt', `Respaldo OSIRIS de ${rspMesNombre(mes)}\r\nCarpetas por edificio. En cada carpeta: registros.csv (se abre con Excel) y las fotos con fecha, hora y nombre.\r\nSi el respaldo vino en varias partes (_parte1, _parte2...), guarda todas: los registros están en la parte 1 y las fotos repartidas.\r\nPara buscar algo: monitor > Ajustes > Respaldo y espacio > Abrir respaldo.\r\n`);
+    for(;;){
+      await Promise.all(Array.from({length: 6}, trabajar));
+      if(!tareas.length) break;
+      await guardarParte(false);
+    }
+    await guardarParte(true);
     if(fallidas && fallidas === total && total){ msg.innerHTML = `<div class="msg bad">No se pudo bajar ninguna foto. El respaldo NO se marcó.</div>`; return; }
-    await apiEscribir('POST', 'eventos', nuevoEvento('Config', MON, 'Supervisión', {clase: 'respaldo', mes, fotos: nFotos, bytes, registros: delMes.length, fallidas}));
-    msg.innerHTML = `<div class="msg ok">Respaldo de ${esc(rspMesNombre(mes))} descargado: ${delMes.length} registros, ${nFotos} fotos (${rspMb(bytes)})${fallidas ? `, ${fallidas} fotos no se pudieron bajar` : ''}. Súbelo a tu Drive.</div>`;
-    pintarRespaldo();
+    /* marcar el mes como respaldado (con reintentos: en el celular la red se corta al guardar) */
+    const marca = nuevoEvento('Config', MON, 'Supervisión', {clase: 'respaldo', mes, fotos: nFotos, bytes, registros: delMes.length, fallidas, partes: partesGuardadas.length});
+    const marcar = async () => { for(let i = 0; i < 4; i++){ try{ await apiEscribir('POST', 'eventos', marca); return true; }catch(_){ await new Promise(r => setTimeout(r, 2500 * (i + 1))); } } return false; };
+    const listo = `Respaldo de ${esc(rspMesNombre(mes))}: ${delMes.length} registros, ${nFotos} fotos (${rspMb(bytes)})${partesGuardadas.length > 1 ? ' en ' + partesGuardadas.length + ' partes' : ''}${fallidas ? `, ${fallidas} fotos no se pudieron bajar` : ''}. Súbelo a tu Drive.`;
+    if(await marcar()){ msg.innerHTML = `<div class="msg ok">${listo}</div>`; pintarRespaldo(); }
+    else {
+      msg.innerHTML = `<div class="msg bad">${listo}<br>No se pudo marcar como respaldado (sin conexión). <button class="btn" id="rspMarcar">Marcar ahora</button></div>`;
+      $('#rspMarcar').onclick = async () => { if(await marcar()){ msg.innerHTML = `<div class="msg ok">${listo}</div>`; pintarRespaldo(); } };
+    }
   }catch(e){ msg.innerHTML = `<div class="msg bad">No se pudo armar el respaldo (${esc(e.message || e)}).</div>`; }
   finally{ btn.disabled = false; }
 }
