@@ -4530,8 +4530,8 @@ async function pintarRespaldo(){
 }
 function rspAbrirHtml(){
   return `<div class="h2">Buscar en un respaldo</div>
-    <div class="card"><div style="font-size:13px;color:var(--mute);margin-bottom:8px">Abre un ZIP descargado antes (desde Drive o el celular) para buscar un nombre, CI, tarjeta o depto.</div>
-      <label class="btn prim" style="display:flex;align-items:center;justify-content:center">Abrir respaldo (.zip)<input type="file" id="rspFile" accept=".zip,application/zip" hidden></label>
+    <div class="card"><div style="font-size:13px;color:var(--mute);margin-bottom:8px">Abre el respaldo de un mes (desde Drive o el celular) para ver todos sus registros, fotos e informes, aunque ya se haya liberado de la nube. Si vino en partes, elige <b>todas las partes juntas</b>.</div>
+      <label class="btn prim" style="display:flex;align-items:center;justify-content:center">Abrir respaldo (.zip)<input type="file" id="rspFile" accept=".zip,application/zip" multiple hidden></label>
       <div id="rspBus"></div></div>`;
 }
 function rspEventos(){
@@ -4543,7 +4543,7 @@ function rspEventos(){
     if(b.dataset.a === 'liberar') return rspLiberar(mes, b);
     if(b.dataset.a === 'ver') return rspVerItem(+b.dataset.i);
   };
-  const f = $('#rspFile'); if(f) f.onchange = () => f.files[0] && rspAbrirZip(f.files[0]);
+  const f = $('#rspFile'); if(f) f.onchange = () => f.files.length && rspAbrirZip([...f.files]);
 }
 async function cargarJSZip(){
   if(window.JSZip) return window.JSZip;
@@ -4698,40 +4698,103 @@ async function rspLiberar(mes, btn){
   }catch(e){ msg.innerHTML = `<div class="msg bad">No se pudo liberar (${esc(e.message)}).</div>`; btn.disabled = false; }
 }
 
-/* Abrir un ZIP descargado antes y buscar en él */
-async function rspAbrirZip(file){
+/* Abrir un respaldo descargado antes (una o varias partes) y ver todo */
+const rspArchivo = n => { for(const z of RSP.zips || []){ const f = z.file(n); if(f) return f; } return null; };
+async function rspAbrirZip(files){
   const out = $('#rspBus'); out.innerHTML = '<div class="carga" role="status" aria-label="Abriendo"></div>';
   try{
     const JSZip = await cargarJSZip();
-    RSP.zip = await JSZip.loadAsync(file);
-    const jf = Object.keys(RSP.zip.files).find(n => /(^|\/)respaldo\.json$/.test(n));
-    if(!jf) throw new Error('no es un respaldo de OSIRIS');
+    RSP.zips = [];
+    for(const f of [].concat(files)) RSP.zips.push(await JSZip.loadAsync(f));
+    let jf = null, zj = null;
+    for(const z of RSP.zips){ const n = Object.keys(z.files).find(n => /(^|\/)respaldo\.json$/.test(n)); if(n){ jf = n; zj = z; break; } }
+    if(!jf) throw new Error(RSP.zips.length > 1 ? 'ninguna parte tiene los registros: incluye la parte 1' : 'no es un respaldo de OSIRIS, o es una parte sin registros: elige también la parte 1');
     RSP.base = jf.replace(/respaldo\.json$/, '');
-    RSP.datos = JSON.parse(await RSP.zip.file(jf).async('string'));
-    out.innerHTML = `<div style="font-size:13px;color:var(--mute);margin:10px 0 6px">${esc(rspMesNombre(RSP.datos.mes))} · ${RSP.datos.eventos.length} registros</div>
-      <input id="rspQ" type="search" placeholder="Nombre, CI, tarjeta, depto, guardia…" autocomplete="off" style="width:100%">
-      <div id="rspRes" class="lista" style="margin-top:8px"></div>`;
+    RSP.datos = JSON.parse(await zj.file(jf).async('string'));
+    RSP.zip = zj;
+    const ev = RSP.datos.eventos;
+    const tipos = [...new Set(ev.map(x => x.tipo))].sort(), eds = [...new Set(ev.map(x => x.edificio))].sort();
+    const pdfs = []; for(const z of RSP.zips) for(const n of Object.keys(z.files)) if(/\.pdf$/i.test(n)) pdfs.push(n);
+    const sinFotos = ev.reduce((a, x) => a + x.fotos.filter(f => !rspArchivo(RSP.base + f)).length, 0);
+    out.innerHTML = `<div class="msg ok" style="margin-top:10px">${esc(rspMesNombre(RSP.datos.mes))}: ${ev.length} registros · ${RSP.zips.length} archivo${RSP.zips.length === 1 ? '' : 's'}${sinFotos ? ` · <b>faltan ${sinFotos} fotos</b> (abre todas las partes juntas)` : ''}</div>
+      ${pdfs.length ? `<div class="h2">Informes del mes</div><div class="lista">${pdfs.map((n, i) => `<div class="it" data-a="pdf" data-i="${i}"><div class="t"><b>${esc(n.split('/').pop())}</b><small>Ver o compartir el PDF</small></div><span class="ichev0">${icono('atras', 16)}</span></div>`).join('')}</div>` : ''}
+      <div class="h2">Registros</div>
+      <div class="row" style="gap:8px;margin:0 0 8px"><select id="rspT" style="flex:1"><option value="">Todos los tipos</option>${tipos.map(t => `<option>${esc(t)}</option>`).join('')}</select>
+        <select id="rspE" style="flex:1"><option value="">Todos los edificios</option>${eds.map(t => `<option>${esc(t)}</option>`).join('')}</select></div>
+      <input id="rspQ" type="search" placeholder="Nombre, CI, tarjeta, depto, guardia, fecha…" autocomplete="off" style="width:100%">
+      <div id="rspCuenta" style="font-size:13px;color:var(--mute);margin-top:8px"></div>
+      <div id="rspRes" class="lista" style="margin-top:6px"></div>`;
+    RSP.pdfs = pdfs;
+    let lim = 100;
     const pintar = () => {
-      const q = rspNorm($('#rspQ').value || '');
-      const l = RSP.datos.eventos.map((x, i) => ({x, i})).filter(({x}) => !q || rspNorm(x.tipo + ' ' + x.edificio + ' ' + x.guardia + ' ' + JSON.stringify(x.detalle)).includes(q)).slice(0, 80);
-      $('#rspRes').innerHTML = l.map(({x, i}) => { const t = new Date(x.hora);
-        return `<div class="it" data-a="ver" data-i="${i}"><div class="t"><b>${esc(x.tipo)}</b><small>${esc(fDia(t) + ' ' + fHora(t))} · ${esc(x.edificio)} · ${esc(resumen({tipo: x.tipo}, x.detalle) || x.guardia || '')}</small></div>${x.fotos.length ? `<span class="badge" style="background:#64748b">${x.fotos.length}</span>` : ''}</div>`; }).join('') || '<div class="empty">Sin resultados.</div>';
+      const q = rspNorm($('#rspQ').value || ''), ft = $('#rspT').value, fe = $('#rspE').value;
+      const todos = ev.map((x, i) => ({x, i})).filter(({x}) => (!ft || x.tipo === ft) && (!fe || x.edificio === fe)
+        && (!q || rspNorm(x.tipo + ' ' + x.edificio + ' ' + x.guardia + ' ' + fDia(new Date(x.hora)) + ' ' + JSON.stringify(x.detalle)).includes(q)));
+      $('#rspCuenta').textContent = todos.length + ' registro' + (todos.length === 1 ? '' : 's');
+      $('#rspRes').innerHTML = todos.slice(0, lim).map(({x, i}) => { const t = new Date(x.hora);
+        const prot = Array.isArray(x.detalle.docs) && x.detalle.docs.length;
+        return `<div class="it" data-a="ver" data-i="${i}"><div class="t"><b>${esc(x.tipo)}</b><small>${esc(fDia(t) + ' ' + fHora(t))} · ${esc(x.edificio)} · ${esc(resumen({tipo: x.tipo}, x.detalle) || x.guardia || '')}</small></div>${x.fotos.length ? `<span class="badge" style="background:#64748b">${prot ? icono('candado', 12) + ' ' : ''}${x.fotos.length}</span>` : ''}</div>`; }).join('')
+        + (todos.length > lim ? `<button class="btn more" id="rspMas" style="margin-top:8px">Ver más (${todos.length - lim})</button>` : '');
+      const m = $('#rspMas'); if(m) m.onclick = () => { lim += 200; pintar(); };
     };
-    $('#rspQ').oninput = pintar; pintar();
+    $('#rspQ').oninput = () => { lim = 100; pintar(); };
+    $('#rspT').onchange = $('#rspE').onchange = () => { lim = 100; pintar(); };
+    out.onclick = async ev2 => {
+      const b = ev2.target.closest('[data-a="pdf"]'); if(!b) return;
+      ev2.stopPropagation();
+      const n = RSP.pdfs[+b.dataset.i], f = rspArchivo(n); if(!f) return;
+      const w = window.open('', '_blank');   /* se abre ya (el celular bloquea ventanas abiertas después) */
+      const url = URL.createObjectURL(new Blob([await f.async('uint8array')], {type:'application/pdf'}));
+      if(w) w.location.href = url; else { const a = document.createElement('a'); a.href = url; a.download = n.split('/').pop(); document.body.appendChild(a); a.click(); a.remove(); }
+      setTimeout(() => URL.revokeObjectURL(url), 300000);
+    };
+    pintar();
   }catch(e){ out.innerHTML = `<div class="msg bad">No se pudo abrir (${esc(e.message)}).</div>`; }
 }
 async function rspVerItem(i){
   const x = RSP.datos && RSP.datos.eventos[i]; if(!x) return;
-  const urls = [];
-  for(const f of x.fotos){ const z = RSP.zip.file(RSP.base + f); if(z) urls.push(URL.createObjectURL(await z.async('blob'))); }
-  const t = new Date(x.hora), d = x.detalle;
+  let d = x.detalle;
+  /* CI / documento protegidos: visibles solo con la llave abierta */
+  if(d.cifrado){ const c = DOCS.abierta() ? await DOCS.texto(d.cifrado) : null; d = {...d};
+    for(const k of (Array.isArray(d.cifrado_campos) ? d.cifrado_campos : ['ci'])) d[k] = c && c[k] != null ? c[k] : '(protegido)'; }
+  const fotos = [], docs = [];
+  for(const f of x.fotos){
+    const z = rspArchivo(RSP.base + f); if(!z){ fotos.push({falta: f.split('/').pop()}); continue; }
+    if(/\.osb$/i.test(f)){
+      if(!DOCS.abierta()){ docs.push({cerrado: true}); continue; }
+      try{ const r = await DOCS.sobreAbrir(await z.async('uint8array')); docs.push({url: URL.createObjectURL(new Blob([r.datos], {type: r.mime}))}); }
+      catch(e){ docs.push({error: e.message}); }
+    } else fotos.push({url: URL.createObjectURL(await z.async('blob'))});
+  }
+  const t = new Date(x.hora);
   const filas = [['Edificio', x.edificio], ['Guardia', x.guardia], ['Hora', fDia(t) + ' ' + fHora(t)], ...camposVisibles(d).map(([k, v]) => [ETIQUETAS[k] || k, valorTxt(v)])];
   const box = document.createElement('div'); box.className = 'card'; box.style.marginTop = '10px';
-  box.innerHTML = `<b>${esc(x.tipo)}</b>${filas.filter(f => f[1]).map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}
+  const cerrados = docs.filter(z => z.cerrado).length;
+  box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(x.tipo)}</b><button class="btn" id="rspCerrarVer">Cerrar</button></div>
+    ${filas.filter(f => f[1]).map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}
     ${d.firma ? `<div class="firmaBox" style="margin-top:8px">${firmaSvg(d.firma, 90)}</div>` : ''}
-    ${urls.length ? `<div class="fotos">${urls.map(u => `<img src="${u}" alt="Foto">`).join('')}</div>` : ''}`;
+    ${fotos.length ? `<div class="fotos">${fotos.map(f => f.url ? `<img src="${f.url}" data-src="${f.url}" alt="Foto">` : `<div class="msg">Foto en otra parte del respaldo (${esc(f.falta)})</div>`).join('')}</div>` : ''}
+    ${docs.length ? `<div class="h2">${icono('candado', 14)} Documentos protegidos</div><div class="fotos">${docs.filter(z => z.url).map(z => `<img src="${z.url}" data-src="${z.url}" alt="Documento">`).join('')}
+      ${docs.filter(z => z.error).map(z => `<div class="msg bad">No se pudo abrir (${esc(z.error)})</div>`).join('')}</div>
+      ${cerrados ? `<div class="msg">${cerrados} documento${cerrados === 1 ? '' : 's'} protegido${cerrados === 1 ? '' : 's'}. <button class="btn" id="rspLlave">Abrir con mi llave</button></div>` : ''}` : ''}`;
   const prev = $('#rspVer'); if(prev) prev.remove(); box.id = 'rspVer';
   $('#rspRes').before(box); box.scrollIntoView({behavior: 'smooth', block: 'start'});
+  $('#rspCerrarVer').onclick = () => box.remove();
+  const ll = $('#rspLlave');
+  if(ll) ll.onclick = () => {
+    /* abre la llave en un panel propio y vuelve al registro (el respaldo sigue cargado) */
+    const fondo = document.createElement('div'); fondo.id = 'rspLlvBox'; fondo.className = 'card'; fondo.style.marginTop = '10px';
+    fondo.innerHTML = `<label class="field"><span>Archivo de tu llave</span><input type="file" id="rlArch" accept=".json,application/json"></label>
+      <label class="field"><span>Contraseña de la llave</span><input type="password" id="rlPass" autocomplete="current-password"></label>
+      <div id="rlMsg"></div><button class="btn prim" id="rlAbrir">Abrir documentos</button>`;
+    box.after(fondo);
+    $('#rlAbrir').onclick = async () => {
+      const f = $('#rlArch').files[0], p = $('#rlPass').value;
+      if(!f || !p){ $('#rlMsg').innerHTML = '<div class="msg bad">Elige el archivo y escribe la contraseña.</div>'; return; }
+      try{ await DOCS.abrir(await f.text(), p); fondo.remove(); rspVerItem(i); }
+      catch(e){ $('#rlMsg').innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
+    };
+  };
 }
 
 /* ===================== EDIFICIO: ajustes, celulares y datos (solo supervisión) ===================== */
