@@ -626,14 +626,63 @@ async function registrar(tipo, detalle, {fotos = [], campoFotos = 'foto_url', gu
   procesarCola();
   return uid;
 }
+/* ===== Documentos protegidos (carnets y CI de terceros) =====
+   Se cifran AQUÍ antes de subir, con la llave PÚBLICA del dueño (publicada en
+   esta misma página, llave_docs.json). En la nube solo queda el sobre cifrado:
+   únicamente el Monitor con la llave privada del dueño puede abrirlo. */
+const DOC_ETIS = new Set(['anverso', 'reverso', 'documento', 'carnet']);
+const DOC_TIPOS = new Set(['Visita', 'Salida de visita', 'Hospedaje', 'Salida de hospedaje', 'Retiro de encomienda', 'Encargo en recepción']);
+const b64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+let LLAVE_DOCS = null, LLAVE_T = 0;
+async function llaveDocs(){
+  if(!LLAVE_DOCS){ try{ LLAVE_DOCS = JSON.parse(localStorage.getItem('llave_docs') || 'null'); }catch(_){} }
+  if(Date.now() - LLAVE_T > (LLAVE_DOCS ? 6 * 3600e3 : 120e3)){
+    LLAVE_T = Date.now();
+    try{
+      const r = await fetch('llave_docs.json?t=' + Date.now(), {cache:'no-store'});
+      if(r.ok){ const j = await r.json();
+        const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', b64u(j.n)))].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 16);
+        if(j.kid === h && b64u(j.n).length >= 256){ LLAVE_DOCS = {kid:j.kid, n:j.n, e:j.e}; try{ localStorage.setItem('llave_docs', JSON.stringify(LLAVE_DOCS)); }catch(_){} } }
+    }catch(_){}
+  }
+  return LLAVE_DOCS;
+}
+async function sobreCifrar(pub, datos, mime){
+  const k = await crypto.subtle.importKey('jwk', {kty:'RSA', n:pub.n, e:pub.e, alg:'RSA-OAEP-256', ext:true}, {name:'RSA-OAEP', hash:'SHA-256'}, false, ['encrypt']);
+  const aes = crypto.getRandomValues(new Uint8Array(32)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const m = new TextEncoder().encode(mime);
+  const plano = new Uint8Array(1 + m.length + datos.length); plano[0] = m.length; plano.set(m, 1); plano.set(datos, 1 + m.length);
+  const ak = await crypto.subtle.importKey('raw', aes, 'AES-GCM', false, ['encrypt']);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv}, ak, plano));
+  const wk = new Uint8Array(await crypto.subtle.encrypt({name:'RSA-OAEP'}, k, aes));
+  const kid = new TextEncoder().encode(pub.kid);
+  const out = new Uint8Array(4 + 1 + kid.length + 2 + wk.length + 12 + ct.length); let o = 0;
+  out.set([79, 83, 66, 49], o); o += 4; out[o++] = kid.length; out.set(kid, o); o += kid.length;
+  out[o++] = wk.length >> 8; out[o++] = wk.length & 255; out.set(wk, o); o += wk.length; out.set(iv, o); o += 12; out.set(ct, o);
+  return out;
+}
+const aB64 = u => { let s = ''; for(let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); };
 let procesando = false;
 async function procesarCola(){
   if(procesando) return; procesando = true;
+  const esperan = new Set(); /* sin llave de documentos todavía: esperan sin trabar la cola */
   try{
     for(;;){
-      const items = await colaTodos(); if(!items.length) break;
+      const items = (await colaTodos()).filter(x => !esperan.has(x.id)); if(!items.length) break;
       const it = items[0];
+      const etis = Array.isArray(it.detalle.fotos_tipo) ? it.detalle.fotos_tipo : [];
+      const sensibles = DOC_TIPOS.has(it.tipo) ? ['ci', 'documento'].filter(c => String(it.detalle[c] || '').trim()) : [];
+      const hayDoc = it.fotos.some((_, i) => DOC_ETIS.has(etis[i]));
+      let llave = null;
+      if(sensibles.length || hayDoc){ llave = await llaveDocs(); if(!llave){ esperan.add(it.id); continue; } }
       try{
+        if(sensibles.length){
+          const campos = {}; for(const c of sensibles) campos[c] = String(it.detalle[c]).trim();
+          const det = {...it.detalle}; for(const c of sensibles) delete det[c];
+          det.cifrado = aB64(await sobreCifrar(llave, new TextEncoder().encode(JSON.stringify(campos)), 'application/json'));
+          det.cifrado_campos = sensibles; det.cifrado_kid = llave.kid;
+          it.detalle = det; await guardarItem(it);
+        }
         if(it.intentos > 0){
           const ya = await api('eventos?select=id&detalle->>uid=eq.' + enc(it.detalle.uid) + '&limit=1');
           if(ya.length){ await quitar(it); continue; }
@@ -641,6 +690,18 @@ async function procesarCola(){
         it.intentos++;
         while(it.urls.length < it.fotos.length){
           const i = it.urls.length;
+          if(DOC_ETIS.has(etis[i])){
+            /* carnet / documento: SOLO el sobre cifrado (sin enlace público) */
+            const ruta = edSeguro() + '/protegidos/' + Date.now() + '_' + G.devId + '_' + i + '.osb';
+            const sobre = await sobreCifrar(llave, new Uint8Array(await it.fotos[i].arrayBuffer()), it.fotos[i].type || 'image/jpeg');
+            let r = await fetch(SB_URL + '/storage/v1/object/osiris/' + ruta, {method:'POST', headers:{apikey:SB_KEY, 'Content-Type':'application/octet-stream'}, body: sobre});
+            if(r.status === 415 || r.status === 400) r = await fetch(SB_URL + '/storage/v1/object/osiris/' + ruta, {method:'POST', headers:{apikey:SB_KEY, 'Content-Type':'image/jpeg'}, body: sobre});
+            if(!r.ok && r.status !== 409) throw Object.assign(new Error('documento ' + r.status), {status: r.status === 400 ? 503 : r.status});
+            it.docs = [...(it.docs || []), {p: 'osiris/' + ruta, e: etis[i], k: llave.kid}];
+            it.urls.push(null);
+            await guardarItem(it);
+            continue;
+          }
           const ruta = (it.rutas && it.rutas[i]) || (edSeguro() + '/' + Date.now() + '_' + G.devId + '_' + i + '.jpg');
           const r = await fetch(SB_URL + '/storage/v1/object/osiris/' + ruta, {method:'POST', headers:{apikey:SB_KEY, 'Content-Type':'image/jpeg', 'x-upsert':'true'}, body: it.fotos[i]});
           if(!r.ok) throw Object.assign(new Error('foto ' + r.status), {status: r.status});
@@ -648,9 +709,15 @@ async function procesarCola(){
           await guardarItem(it);
         }
         const det = {...it.detalle};
-        if(it.urls.length){
-          if(it.campoFotos === 'fotos_url') det.fotos_url = it.urls;
-          else { det.foto_url = it.urls[0]; if(it.urls.length > 1) det.fotos_url = it.urls; }
+        const urls = it.urls.filter(Boolean);
+        if(it.docs && it.docs.length){
+          det.docs = it.docs;
+          const tp = etis.filter((_, i) => it.urls[i]);
+          if(tp.some(Boolean)) det.fotos_tipo = tp; else delete det.fotos_tipo;
+        }
+        if(urls.length){
+          if(it.campoFotos === 'fotos_url') det.fotos_url = urls;
+          else { det.foto_url = urls[0]; if(urls.length > 1) det.fotos_url = urls; }
         }
         await apiEscribir('POST', 'eventos', {tipo: it.tipo, edificio: it.edificio, guardia: it.guardia, device_id: 'web_' + G.devId, detalle: det});
         await quitar(it);
